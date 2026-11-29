@@ -293,3 +293,39 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 }
 
 var _ = time.Second
+
+// TestDeleteOneProfileKeepsOthersPassword：删一条档案只清它自己的密码，
+// 别的机器不能被牵连——库里是按 user@host:port 索引的，但删除路径写错
+// （比如拿了空 host 去 Delete）就会误删或白删。
+func TestDeleteOneProfileKeepsOthersPassword(t *testing.T) {
+	srv := newCredsServer(t)
+
+	save := func(host, user string) string {
+		res, rerr := srv.rpcProfileSave(mustJSON(t, map[string]any{
+			"name": user + "@" + host, "host": host, "port": 22, "user": user,
+			"authType": "password", "password": "pw-" + host, "savePassword": true,
+		}))
+		if rerr != nil {
+			t.Fatalf("保存 %s 失败：%s", host, rerr.Message)
+		}
+		return res.(store.Profile).ID
+	}
+
+	idA := save("10.0.0.1", "root")
+	save("10.0.0.2", "root")
+
+	if !srv.creds.Has("10.0.0.1", 22, "root") || !srv.creds.Has("10.0.0.2", 22, "root") {
+		t.Fatal("两条密码都应存在")
+	}
+
+	if _, rerr := srv.rpcProfileDelete(mustJSON(t, map[string]any{"id": idA})); rerr != nil {
+		t.Fatalf("删除失败：%s", rerr.Message)
+	}
+
+	if srv.creds.Has("10.0.0.1", 22, "root") {
+		t.Fatal("被删档案的密码应清除")
+	}
+	if !srv.creds.Has("10.0.0.2", 22, "root") {
+		t.Fatal("另一台机器的密码被误删了")
+	}
+}

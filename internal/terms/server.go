@@ -441,6 +441,10 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 		return s.rpcDebugLog(params)
 	case "sftp.browse":
 		return s.rpcSftpBrowse(params)
+	case "sftp.lastHost":
+		return s.st.LastSftpHost(), nil
+	case "sftp.rememberHost":
+		return s.rpcSftpRememberHost(params)
 	case "sftp.home":
 		return s.rpcSftpHome(params)
 	case "sftp.pick":

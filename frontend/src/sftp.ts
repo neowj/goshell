@@ -166,7 +166,7 @@ async function directLogin(): Promise<void> {
     syncTarget();
     setLoginVisible(false);
     (document.getElementById('sftp-disconnect') as HTMLElement).hidden = false;
-    rememberDirectHost(conn);
+    void rememberDirectHost(conn);
     void browse(res.home ?? '/');
   } catch (err) {
     fail(`连接失败：${(err as Error).message}`);
@@ -179,28 +179,31 @@ async function directLogin(): Promise<void> {
  * 密码由后端加密保存，前端只留"连哪台机器"：下次打开面板就能预填，
  * 用户点一下"连接"即可，不用重复敲主机和用户名。
  */
-const DIRECT_HOST_KEY = 'goshell:sftp-direct-host';
-
-function rememberDirectHost(c: SshRequest): void {
+async function rememberDirectHost(c: SshRequest): Promise<void> {
   try {
-    localStorage.setItem(
-      DIRECT_HOST_KEY,
-      JSON.stringify({ host: c.host, port: c.port, user: c.user, authType: c.authType, keyPath: c.keyPath ?? '' }),
-    );
+    // 写进后端数据目录（sftp-last.json），不用 localStorage：
+    // 这是「软件保存的目录」里的东西，刷新界面或清 WebView 缓存都不该丢。
+    await app.rpc.call('sftp.rememberHost', {
+      host: c.host,
+      port: c.port,
+      user: c.user,
+      authType: c.authType,
+      keyPath: c.keyPath ?? '',
+    });
   } catch {
-    // 隐私模式或配额满：记不住就算了，不影响连接本身。
+    // 记不住不影响本次连接，下次重新填一次即可。
   }
 }
 
 type DirectHostMemory = { host?: string; port?: number; user?: string; authType?: string; keyPath?: string };
 
-function prefillDirectHost(): void {
+/** 从数据目录取回上次的主机信息，填进登录表单（密码由后端加密库补）。 */
+async function prefillDirectHost(): Promise<void> {
   let saved: DirectHostMemory | null = null;
   try {
-    const raw = localStorage.getItem(DIRECT_HOST_KEY);
-    if (raw) saved = JSON.parse(raw) as DirectHostMemory;
+    saved = (await app.rpc.call('sftp.lastHost')) as DirectHostMemory;
   } catch {
-    saved = null;
+    return;
   }
   if (!saved?.host) return;
 
@@ -733,7 +736,7 @@ function openSftp(): void {
   setLoginVisible(!hasConn);
   // 没有可用连接时把上次独立登录的主机填回去，省得每次重敲；
   // 密码不在这里填，由后端从加密库补。
-  if (!hasConn) prefillDirectHost();
+  if (!hasConn) void prefillDirectHost();
   (document.getElementById('sftp-disconnect') as HTMLElement).hidden = !directConn;
   // 全量拉一次任务列表；已连接则继续浏览原目录
   // 全量拉一次任务列表（失败会写在列表区，而不是留一片空白），

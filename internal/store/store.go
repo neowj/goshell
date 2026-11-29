@@ -90,6 +90,18 @@ type Profile struct {
 	HasPassword bool `json:"hasPassword,omitempty"`
 }
 
+// LastSftp 是上一次独立登录 SFTP 用的主机信息（不含密码）。
+//
+// 由后端写进数据目录，而不是前端 localStorage：界面刷新、换 WebView 存储、
+// 甚至清缓存都不该把"上次连哪台机器"弄丢。
+type LastSftp struct {
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	User     string `json:"user"`
+	AuthType string `json:"authType,omitempty"`
+	KeyPath  string `json:"keyPath,omitempty"`
+}
+
 // Settings 是界面与终端的外观配置。
 type Settings struct {
 	// Background 为背景图标识，内置值为 star / none，自定义为 custom:<文件名>。
@@ -129,6 +141,7 @@ type Store struct {
 	profiles []Profile
 	settings Settings
 	treeDir  string
+	lastSftp LastSftp
 }
 
 // Open 加载磁盘内容，缺失时写入默认值。
@@ -147,6 +160,12 @@ func Open(paths Paths) (*Store, error) {
 			s.settings = DefaultSettings()
 		}
 	}
+	if raw, err := os.ReadFile(filepath.Join(paths.Root, "sftp-last.json")); err == nil && len(raw) > 0 {
+		var ls LastSftp
+		if err := json.Unmarshal(raw, &ls); err == nil {
+			s.lastSftp = ls
+		}
+	}
 	if raw, err := os.ReadFile(filepath.Join(paths.Root, "tree.json")); err == nil && len(raw) > 0 {
 		var ts treeState
 		if err := json.Unmarshal(raw, &ts); err == nil {
@@ -154,6 +173,54 @@ func Open(paths Paths) (*Store, error) {
 		}
 	}
 	return s, nil
+}
+
+// LastSftpHost 返回上次独立登录 SFTP 的主机信息（可能为空）。
+func (s *Store) LastSftpHost() LastSftp {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastSftp
+}
+
+// SetLastSftpHost 记住本次独立登录的主机信息（不含密码），写入数据目录。
+func (s *Store) SetLastSftpHost(h LastSftp) error {
+	if h.Host == "" || h.User == "" {
+		return errors.New("主机和用户名不能为空")
+	}
+	if h.Port == 0 {
+		h.Port = 22
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastSftp = h
+	data, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	return writeFilePrivate(filepath.Join(s.paths.Root, "sftp-last.json"), data)
+}
+
+// writeFilePrivate 以 0600 原子写入：先写临时文件再 rename，
+// 避免写到一半断电留下半截 JSON。
+func writeFilePrivate(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".gs-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
 }
 
 // Paths 返回数据目录，供界面显示“配置在哪”。

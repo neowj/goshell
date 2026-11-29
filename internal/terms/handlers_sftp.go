@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"goshell/internal/sftp"
+	"goshell/internal/store"
 )
 
 var errNoConnParams = errors.New("缺少连接信息：请先在 SSH 面板连接该主机（密码不落盘，继续任务需要当前会话的凭据）")
@@ -112,6 +113,18 @@ func (s *Server) rpcSftpBrowse(raw json.RawMessage) (any, *rpcError) {
 	}
 	s.rememberSFTP(cfg, save)
 	return map[string]any{"entries": entries}, nil
+}
+
+// rpcSftpRememberHost 记住本次独立登录的主机信息（不含密码），写进数据目录。
+func (s *Server) rpcSftpRememberHost(raw json.RawMessage) (any, *rpcError) {
+	var p store.LastSftp
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, &rpcError{Code: "bad_params", Message: "参数格式错误"}
+	}
+	if err := s.st.SetLastSftpHost(p); err != nil {
+		return nil, &rpcError{Code: "save_failed", Message: err.Error()}
+	}
+	return map[string]any{"ok": true}, nil
 }
 
 // rpcSftpHome 返回远端主目录。

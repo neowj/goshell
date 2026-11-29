@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=goshell
+Comment=SSH 终端与本地 shell 工作台
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/goshell %u
+Terminal=false
+Type=Application
+Icon=goshell
+Categories=Utility;
+StartupWMClass=goshell
+
+ 

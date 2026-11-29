@@ -1,0 +1,16 @@
+node_modules/
+dist/
+bin/
+/goshell
+
+# go-task 的构建缓存：每次构建都变，属于本机状态，不该进版本库。
+.task/
+
+# 安装包通过 GitHub Releases 发布，不进版本库。
+# release/ 是本地打包目录，dmg 作为 Release 附件上传。
+release/
+
+.DS_Store
+*.log
+.Pnp.*
+!.gitignore

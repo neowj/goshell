@@ -1,0 +1,17 @@
+{
+	"fixed": {
+		"file_version": "0.14.1",
+		"product_version": "0.14.1"
+	},
+	"info": {
+		"0409": {
+			"FileVersion": "0.14.1",
+			"ProductVersion": "0.14.1",
+			"CompanyName": "goshell",
+			"FileDescription": "SSH 终端与本地 shell 工作台",
+			"LegalCopyright": "(c) 2026, goshell",
+			"ProductName": "goshell",
+			"Comments": "This is a comment"
+		}
+	}
+}

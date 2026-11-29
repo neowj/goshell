@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 
 	"goshell/internal/store"
@@ -110,15 +111,45 @@ func (s *Server) rpcTermResume(ctx context.Context, raw json.RawMessage) (any, *
 	}, nil
 }
 func (s *Server) rpcProfileSave(raw json.RawMessage) (any, *rpcError) {
-	var p store.Profile
+	var p struct {
+		store.Profile
+		// Password + SavePassword：保存档案时可以顺手记住密码（勾选了才存）。
+		Password     string `json:"password"`
+		SavePassword bool   `json:"savePassword"`
+		// ForgetPassword 表示用户主动要求清掉这份档案的密码。
+		ForgetPassword bool `json:"forgetPassword"`
+	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &rpcError{Code: "bad_params", Message: "参数格式错误"}
 	}
-	saved, err := s.st.SaveProfile(p)
+	saved, err := s.st.SaveProfile(p.Profile)
 	if err != nil {
 		return nil, &rpcError{Code: "save_failed", Message: err.Error()}
 	}
+
+	// 密码单独进加密库，不进 profiles.json。
+	switch {
+	case p.ForgetPassword:
+		_ = s.creds.Delete(saved.Host, saved.Port, saved.User)
+	case p.SavePassword && p.Password != "":
+		if err := s.creds.Set(saved.Host, saved.Port, saved.User, p.Password); err != nil {
+			log.Printf("保存密码失败：%v", err)
+		}
+	}
+	saved.HasPassword = s.creds.Has(saved.Host, saved.Port, saved.User)
 	return saved, nil
+}
+
+// listProfiles 返回档案，并标出哪些在密码库里存有密码。
+//
+// 只回 hasPassword（布尔），不回密码本身：界面只需要知道"能不能直接连"，
+// 明文密码从来没有必要出这个进程。
+func (s *Server) listProfiles() []store.Profile {
+	profiles := s.st.Profiles()
+	for i := range profiles {
+		profiles[i].HasPassword = s.creds.Has(profiles[i].Host, profiles[i].Port, profiles[i].User)
+	}
+	return profiles
 }
 
 func (s *Server) rpcProfileDelete(raw json.RawMessage) (any, *rpcError) {
@@ -128,8 +159,21 @@ func (s *Server) rpcProfileDelete(raw json.RawMessage) (any, *rpcError) {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &rpcError{Code: "bad_params", Message: "参数格式错误"}
 	}
+	// 先记住这台机器，删完档案再把对应的密码一并清掉——
+	// 否则档案没了、密码还在库里，既占地方也说不清来源。
+	var host, user string
+	var port int
+	for _, pr := range s.st.Profiles() {
+		if pr.ID == p.ID {
+			host, port, user = pr.Host, pr.Port, pr.User
+			break
+		}
+	}
 	if err := s.st.DeleteProfile(p.ID); err != nil {
 		return nil, &rpcError{Code: "delete_failed", Message: err.Error()}
+	}
+	if host != "" {
+		_ = s.creds.Delete(host, port, user)
 	}
 	return map[string]any{"ok": true}, nil
 }

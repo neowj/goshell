@@ -134,6 +134,12 @@ type LocalKey = {
 /** 抽屉每次打开时重新扫描一遍（用户可能刚往 ~/.ssh 里放了新密钥）。 */
 let reloadKeys: () => void = () => {};
 
+/**
+ * 本次连接是否使用密码库里已保存的密码（表单里不填）。
+ * 点已保存的主机时置位；用户改了密码框或换了认证方式就作废。
+ */
+let useSavedPassword = false;
+
 function initConnectForm(): void {
   const authGroup = $<HTMLElement>('#f-auth');
   const errBox = $<HTMLElement>('#connect-err');
@@ -153,6 +159,7 @@ function initConnectForm(): void {
   authGroup.querySelectorAll<HTMLElement>('button').forEach((btn) => {
     btn.addEventListener('click', () => {
       authType = btn.dataset.auth!;
+      useSavedPassword = false;
       syncAuthPanels();
     });
   });
@@ -237,6 +244,7 @@ function initConnectForm(): void {
     user: $<HTMLInputElement>('#f-user').value.trim(),
     authType,
     password: $<HTMLInputElement>('#f-password').value,
+    savePassword: $<HTMLInputElement>('#f-remember').checked,
     keyPath: $<HTMLInputElement>('#f-keypath').value.trim(),
     keyPassphrase: $<HTMLInputElement>('#f-keypass').value,
   });
@@ -250,7 +258,9 @@ function initConnectForm(): void {
     if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) {
       return showErr('端口必须是 1 到 65535 之间的整数');
     }
-    if (form.authType === 'password' && !form.password) return showErr('请填写密码');
+    if (form.authType === 'password' && !form.password && !useSavedPassword) {
+      return showErr('请填写密码');
+    }
     if (form.authType === 'key' && !form.keyPath) return showErr('请填写私钥路径');
     // 自动模式不校验凭据：让后端去 ~/.ssh 和 agent 里找，找不到会给出明确错误。
 
@@ -260,6 +270,7 @@ function initConnectForm(): void {
     try {
       await app.connectSsh(form);
       $<HTMLInputElement>('#f-password').value = '';
+      useSavedPassword = false;
       closeAll();
     } catch (err) {
       showErr((err as Error).message);
@@ -280,9 +291,17 @@ function initConnectForm(): void {
       authType: form.authType,
       keyPath: form.authType === 'key' ? form.keyPath : '',
       group: form.group,
+      // 只有用户真的填了密码才存；留空表示"沿用已保存的那一份"。
+      password: form.authType === 'password' ? form.password : '',
+      savePassword: form.authType === 'password' && form.savePassword,
     });
     await app.loadProfilesPublic();
     errBox.hidden = true;
+  });
+
+  // 用户一动密码框，就说明这次要用自己填的，不再走"库里那份"。
+  $<HTMLInputElement>('#f-password').addEventListener('input', () => {
+    useSavedPassword = false;
   });
 
   ['#f-host', '#f-port', '#f-user', '#f-password', '#f-keypath', '#f-keypass', '#f-group'].forEach((sel) => {
@@ -323,7 +342,15 @@ function initHostList(): void {
       });
 
     if (profile.authType === 'password') {
-      $<HTMLInputElement>('#f-password').focus();
+      // 密码库里存过这份密码：直接连，不用再让用户输一遍。
+      // 没存过才把光标落到密码框，让用户补一次。
+      if (profile.hasPassword) {
+        $<HTMLInputElement>('#f-password').value = '';
+        useSavedPassword = true;
+        $<HTMLButtonElement>('#btn-connect').click();
+      } else {
+        $<HTMLInputElement>('#f-password').focus();
+      }
       return;
     }
     $<HTMLButtonElement>('#btn-connect').click();
@@ -633,7 +660,7 @@ function renderShortcutTable(): void {
       const act = document.createElement('td');
       act.className = 'keys-act';
       if (!sc.fixed) {
-        // 固定键（Ctrl+1…9 这种"一组键做同一件事"）不给修改入口：
+        // 固定键（Ctrl+数字 这种"一组键做同一件事"）不给修改入口：
         // 逐条可改既没法在表里表达，也只会让人以为能改。
         const edit = document.createElement('button');
         edit.className = 'keys-edit';

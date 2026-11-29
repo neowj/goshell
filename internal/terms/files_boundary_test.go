@@ -37,12 +37,13 @@ func TestDirOpenRestoresServerRecordedDir(t *testing.T) {
 	treeRoot := t.TempDir()
 
 	paths := store.Paths{
-		Root:       treeRoot,
-		Profiles:   filepath.Join(treeRoot, "profiles.json"),
-		Settings:   filepath.Join(treeRoot, "settings.json"),
-		HostKeys:   filepath.Join(treeRoot, "known_hosts.json"),
-		Logs:       filepath.Join(treeRoot, "logs"),
-		Wallpapers: filepath.Join(treeRoot, "wallpapers"),
+		Root:        treeRoot,
+		Profiles:    filepath.Join(treeRoot, "profiles.json"),
+		Settings:    filepath.Join(treeRoot, "settings.json"),
+		HostKeys:    filepath.Join(treeRoot, "known_hosts.json"),
+		Logs:        filepath.Join(treeRoot, "logs"),
+		Wallpapers:  filepath.Join(treeRoot, "wallpapers"),
+		Credentials: filepath.Join(treeRoot, "credentials.json"),
 	}
 	srv := newTestServerAt(t, paths)
 	// 记账必须发生在 dir.pick 之后——这里直接写 TreeDir 模拟一次历史授权。

@@ -12,8 +12,6 @@
 export type ShortcutAction =
   | 'new-terminal'
   | 'goto-tab'
-  | 'goto-tab-no'
-  | 'next-tab'
   | 'split'
   | 'close-terminal'
   | 'open-connect'
@@ -39,7 +37,7 @@ export type Shortcut = {
   /**
    * 固定组合键：不提供「修改」入口。
    *
-   * 用于"一组键对应同一件事"的情况（Ctrl+1…9 这种按编号选择），
+   * 用于"一组键对应同一件事"的情况（Ctrl+数字 这种按编号选择），
    * 逐条可改既没法在表里表达，也会让设置页多出九行。
    */
   fixed?: boolean;
@@ -52,13 +50,11 @@ const STORAGE_KEY = 'goshell:shortcuts';
 
 const DEFAULTS: Shortcut[] = [
   { id: 'new-terminal', label: '新建终端', action: 'new-terminal', key: 't', ctrl: true, shift: false, display: ['Ctrl', 'T'] },
-  // 按编号直接跳：Ctrl+1 到第 1 个、Ctrl+5 到第 5 个，和 SecureCRT 一致。
+  // 按编号直接跳：Ctrl+1 到第 1 个；连按可组成任意位数，
+  // 例如 Ctrl+1 Ctrl+2 跳第 12 个——不设 9 的上限，终端有多少都能直达。
   // 固定键、不可改：这是"一组键做同一件事"，逐条可改既没法在表里表达，
-  // 也会让设置页多出九行。
-  { id: 'goto-tab', label: '切换终端（按编号 1–9）', action: 'goto-tab', key: '1', ctrl: true, shift: false, display: ['Ctrl', '1', '…', '9'], fixed: true },
-  // 超过九个标签时用这个：唤起输入框，输入几就跳第几个。
-  { id: 'goto-tab-no', label: '切换终端（输入编号）', action: 'goto-tab-no', key: 'g', ctrl: true, shift: false, display: ['Ctrl', 'G'] },
-  { id: 'next-tab', label: '下一个终端', action: 'next-tab', key: 'tab', ctrl: true, shift: false, display: ['Ctrl', 'Tab'] },
+  // 也会让设置页多出十行。
+  { id: 'goto-tab', label: '切换终端（Ctrl+数字，可连按组成多位）', action: 'goto-tab', key: '1', ctrl: true, shift: false, display: ['Ctrl', '0', '…', '9'], fixed: true },
   { id: 'split', label: '分屏', action: 'split', key: 'd', ctrl: true, shift: true, display: ['Ctrl', 'Shift', 'D'] },
   { id: 'close-terminal', label: '关闭终端', action: 'close-terminal', key: 'w', ctrl: true, shift: false, display: ['Ctrl', 'W'] },
   { id: 'layout-menu', label: '布局菜单', action: 'layout-menu', key: 'd', ctrl: true, shift: false, display: ['Ctrl', 'D'] },
@@ -114,11 +110,11 @@ export function anyCustomized(): boolean {
  * 静默让两个动作抢同一个键，用户会以为是"某个功能时好时坏"。
  */
 export function bindShortcut(id: string, b: Binding): { ok: boolean; conflict?: string } {
-  // Ctrl+1…9 被"按编号切换终端"整体占用：绑到这些键上不会生效
+  // Ctrl+0…9 被"按编号切换终端"整体占用：绑到这些键上不会生效
   // （matchShortcut 先命中按编号那条），所以在绑定阶段就拒绝，
   // 而不是让用户改完发现"按了没反应"。
-  if (id !== 'goto-tab' && b.ctrl && !b.shift && /^[1-9]$/.test(b.key)) {
-    return { ok: false, conflict: '切换终端（按编号 1–9）' };
+  if (id !== 'goto-tab' && b.ctrl && !b.shift && /^[0-9]$/.test(b.key)) {
+    return { ok: false, conflict: '切换终端（Ctrl+数字）' };
   }
 
   const clash = shortcutList().find(
@@ -188,10 +184,10 @@ function keyName(key: string): string {
 export function matchShortcut(e: KeyboardEvent, modPressed: boolean): Shortcut | undefined {
   const key = e.key.toLowerCase();
 
-  // Ctrl+1…9：按编号直接跳到第 N 个终端（SecureCRT / 浏览器的习惯）。
-  // 单独判一位数字，而不是在表里写九条：一行就够，也不必让用户逐条改。
+  // Ctrl+数字：按编号直接跳到第 N 个终端，连按可组成多位（Ctrl+1 Ctrl+2 = 12）。
+  // 单独判一位数字，而不是在表里写十条：一行就够，也不必让用户逐条改。
   // 注意 Ctrl+Shift+1 之类的组合不算，留给终端自己处理。
-  if (modPressed && !e.shiftKey && /^[1-9]$/.test(key)) {
+  if (modPressed && !e.shiftKey && /^[0-9]$/.test(key)) {
     return shortcutList().find((s) => s.action === 'goto-tab');
   }
 

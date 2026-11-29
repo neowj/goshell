@@ -197,7 +197,11 @@
         </div>
         <div class="field" data-auth-panel="password" hidden>
           <label>密码</label>
-          <input id="f-password" type="password" placeholder="仅本次连接使用，不会保存" />
+          <input id="f-password" type="password" placeholder="留空则使用已保存的密码" />
+          <label class="remember-row">
+            <input type="checkbox" id="f-remember" checked />
+            <span>记住密码（加密保存在本机）</span>
+          </label>
         </div>
         <div class="field" data-auth-panel="key" hidden>
           <label>私钥路径</label>
@@ -261,7 +265,7 @@
       <div class="drawer-body">
         <!-- 独立登录（默认折叠，点"单独登录"展开）：不经过 SSH 终端会话，直接连 SFTP -->
         <div class="sftp-login" id="sftp-login" hidden>
-          <p class="sftp-login-hint">连接到远端主机（独立于 SSH 终端会话）。凭据只存内存，不落盘。</p>
+          <p class="sftp-login-hint">连接到远端主机（独立于 SSH 终端会话）。勾选"记住密码"时加密保存在本机。</p>
           <div class="sftp-login-grid">
             <input id="sftp-host" spellcheck="false" autocomplete="off" placeholder="主机，如 10.0.0.5" />
             <input id="sftp-port" type="number" min="1" max="65535" placeholder="22" />
@@ -273,8 +277,12 @@
             </select>
           </div>
           <div class="sftp-login-row" id="sftp-pass-row">
-            <input id="sftp-pass" type="password" autocomplete="off" placeholder="密码" />
+            <input id="sftp-pass" type="password" autocomplete="off" placeholder="留空则使用已保存的密码" />
           </div>
+          <label class="remember-row" id="sftp-remember-row">
+            <input type="checkbox" id="sftp-remember" checked />
+            <span>记住密码（加密保存在本机）</span>
+          </label>
           <div class="sftp-login-row" id="sftp-key-rows" hidden>
             <input id="sftp-keypath" spellcheck="false" autocomplete="off" placeholder="私钥路径，如 ~/.ssh/id_ed25519" />
             <input id="sftp-keypass" type="password" autocomplete="off" placeholder="私钥口令（可选）" />
@@ -331,7 +339,7 @@
           <button class="sftp-clear" id="sftp-clear" title="清空已完成 / 已取消 / 失败的记录；暂停与进行中的任务不受影响">清理列表</button>
         </div>
         <div class="sftp-tasks" id="sftp-tasks"></div>
-        <p class="sftp-note">断点续传：应用重启后任务保持暂停，连接同一主机后点"继续"。密码不落盘，继续任务使用当前会话的凭据。</p>
+        <p class="sftp-note">断点续传：应用重启后任务保持暂停，连接同一主机后点"继续"。勾选「记住密码」后密码加密保存在本机，否则继续任务需重新输入。</p>
       </div>
     </aside>
 

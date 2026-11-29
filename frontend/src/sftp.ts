@@ -51,7 +51,7 @@ let remotePath = '';
 // 沿用上一台机器的目录会让"浏览"直接报错或列出错误的目录。
 let remoteOwner = '';
 // 独立登录凭据：直接在面板里登录 SFTP（不经过 SSH 终端会话）。
-// 只存内存，与 SSH 会话凭据同等待遇——不落盘。
+// 密码是否落盘由"记住密码"勾选决定：勾了进加密密码库，不勾只在内存里。
 let directConn: SshRequest | null = null;
 
 export function initSftpPanel(): void {
@@ -75,6 +75,9 @@ export function initSftpPanel(): void {
     const isKey = authSel.value === 'key';
     (document.getElementById('sftp-pass-row') as HTMLElement).hidden = isKey;
     (document.getElementById('sftp-key-rows') as HTMLElement).hidden = !isKey;
+    // 私钥认证下没有"保存密码"这回事，勾选项一起收起来。
+    const rememberRow = document.getElementById('sftp-remember-row') as HTMLElement | null;
+    if (rememberRow) rememberRow.hidden = isKey;
   });
 
   // 当前会话变了（切标签、新建连接）：面板开着就跟着换到那台机器的主目录。
@@ -148,11 +151,13 @@ async function directLogin(): Promise<void> {
     errEl.hidden = false;
   };
   if (!host || !user) return fail('主机和用户名不能为空');
-  if (authType === 'password' && !password) return fail('请填写密码');
+  // 密码留空是允许的：后端会用加密密码库里存的那一份。真的没有时，
+  // 连接失败会给出明确的认证错误，不需要在这里猜。
   if (authType === 'key' && !keyPath) return fail('请填写私钥路径');
 
+  const remember = (document.getElementById('sftp-remember') as HTMLInputElement | null)?.checked !== false;
   errEl.hidden = true;
-  const conn: SshRequest = { host, port, user, authType, password, keyPath, keyPassphrase };
+  const conn: SshRequest = { host, port, user, authType, password, keyPath, keyPassphrase, savePassword: remember };
   try {
     const res = (await app.rpc.call('sftp.home', conn)) as { home: string };
     directConn = conn;
@@ -161,10 +166,57 @@ async function directLogin(): Promise<void> {
     syncTarget();
     setLoginVisible(false);
     (document.getElementById('sftp-disconnect') as HTMLElement).hidden = false;
+    rememberDirectHost(conn);
     void browse(res.home ?? '/');
   } catch (err) {
     fail(`连接失败：${(err as Error).message}`);
   }
+}
+
+/**
+ * 记住上次独立登录的主机信息（不含密码）。
+ *
+ * 密码由后端加密保存，前端只留"连哪台机器"：下次打开面板就能预填，
+ * 用户点一下"连接"即可，不用重复敲主机和用户名。
+ */
+const DIRECT_HOST_KEY = 'goshell:sftp-direct-host';
+
+function rememberDirectHost(c: SshRequest): void {
+  try {
+    localStorage.setItem(
+      DIRECT_HOST_KEY,
+      JSON.stringify({ host: c.host, port: c.port, user: c.user, authType: c.authType, keyPath: c.keyPath ?? '' }),
+    );
+  } catch {
+    // 隐私模式或配额满：记不住就算了，不影响连接本身。
+  }
+}
+
+type DirectHostMemory = { host?: string; port?: number; user?: string; authType?: string; keyPath?: string };
+
+function prefillDirectHost(): void {
+  let saved: DirectHostMemory | null = null;
+  try {
+    const raw = localStorage.getItem(DIRECT_HOST_KEY);
+    if (raw) saved = JSON.parse(raw) as DirectHostMemory;
+  } catch {
+    saved = null;
+  }
+  if (!saved?.host) return;
+
+  const set = (id: string, v: string) => {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (el) el.value = v;
+  };
+  set('sftp-host', String(saved.host));
+  set('sftp-port', saved.port && saved.port !== 22 ? String(saved.port) : '');
+  set('sftp-user', String(saved.user ?? ''));
+  const auth = document.getElementById('sftp-auth') as HTMLSelectElement | null;
+  if (auth && saved.authType) {
+    auth.value = saved.authType;
+    auth.dispatchEvent(new Event('change'));
+  }
+  if (saved.keyPath) set('sftp-keypath', saved.keyPath);
 }
 
 /** 断开独立登录：清掉内存凭据，回到登录表单。 */
@@ -217,7 +269,7 @@ function connForTask(task: Task): SshRequest | null {
     return c.host === labelHost && c.user === labelUser && (c.port || 22) === labelPort;
   });
   if (!match?.conn) {
-    app.notify(`请先连接 ${task.host} 的 SSH 会话，或在面板里独立登录该主机（密码不落盘，继续任务需要当前凭据）`);
+    app.notify(`请先连接 ${task.host} 的 SSH 会话，或在面板里独立登录该主机（若未勾选"记住密码"，继续任务需要重新输入）`);
     return null;
   }
   return match.conn;
@@ -679,6 +731,9 @@ function openSftp(): void {
   // 已有可用连接（SSH 会话或此前的独立登录）：页面主体直接可用，表单保持折叠。
   // 没有任何连接：只展开表单，页面其余部分照常显示。
   setLoginVisible(!hasConn);
+  // 没有可用连接时把上次独立登录的主机填回去，省得每次重敲；
+  // 密码不在这里填，由后端从加密库补。
+  if (!hasConn) prefillDirectHost();
   (document.getElementById('sftp-disconnect') as HTMLElement).hidden = !directConn;
   // 全量拉一次任务列表；已连接则继续浏览原目录
   // 全量拉一次任务列表（失败会写在列表区，而不是留一片空白），

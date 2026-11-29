@@ -102,8 +102,8 @@ export async function runSelfTest(): Promise<void> {
       check('本地 shell 别名可用（ll）', false, '首个终端不可用');
     }
 
-    // ---------------------------------------------------------- 个性化：9 项
-    check('壁纸共 9 项', WALLPAPERS.length === 9, `count=${WALLPAPERS.length}`);
+    // ---------------------------------------------------------- 个性化：8 项
+    check('壁纸共 8 项', WALLPAPERS.length === 8, `count=${WALLPAPERS.length}`);
     const bgIds = WALLPAPERS.map((w) => w.id);
     check('壁纸 id 唯一', new Set(bgIds).size === bgIds.length, bgIds.join(','));
 
@@ -114,7 +114,7 @@ export async function runSelfTest(): Promise<void> {
       const css = getComputedStyle(document.documentElement).getPropertyValue('--bg-image');
       if (css.trim()) bgOk++;
     }
-    check('9 项壁纸均可应用', bgOk === WALLPAPERS.length, `applied=${bgOk}/${WALLPAPERS.length}`);
+    check('8 项壁纸均可应用', bgOk === WALLPAPERS.length, `applied=${bgOk}/${WALLPAPERS.length}`);
 
     // 自定义壁纸：上传走 Stream，读回走 asset server。两条链路都得通。
     const png1x1 =
@@ -209,16 +209,14 @@ export async function runSelfTest(): Promise<void> {
       }
     };
 
-    // 按编号跳转：Ctrl+G 唤起输入框，输入几就跳第几个。
+    // 按编号跳转：Ctrl+数字，连按组成任意位数（Ctrl+1 Ctrl+2 = 第 12 个）。
+    // 走真实键盘路径——事件派到 xterm 隐藏 textarea，命中 matchShortcut 后
+    // 由 App 的 260ms 窗口累积数字，不直接调用 gotoTab。
     const gotoTabByNo = async (n: number): Promise<boolean> => {
-      press('g', { ctrlKey: true });
-      await sleep(260);
-      const box = document.querySelector<HTMLInputElement>('.goto-no input');
-      if (!box) return false;
-      box.value = String(n);
-      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      await sleep(380);
-      return true;
+      // 同步派发所有位，确保落在同一个续输窗口内。
+      for (const digit of String(n)) press(digit, { ctrlKey: true });
+      await sleep(260 + 200); // 窗口结束 + 激活渲染
+      return !document.querySelector('.goto-no'); // 提示条应已收起
     };
 
     await createTo(4);
@@ -226,7 +224,7 @@ export async function runSelfTest(): Promise<void> {
 
     const opened4 = await gotoTabByNo(4);
     check(
-      'Ctrl+G 按编号跳到第 4 个',
+      'Ctrl+4 跳到第 4 个',
       opened4 && app.activeKey === app.tabs[3].key,
       `active=${app.activeKey}`,
     );
@@ -239,35 +237,25 @@ export async function runSelfTest(): Promise<void> {
     await gotoTabByNo(1);
     check('按编号跳回第 1 个', app.activeKey === app.tabs[0].key);
 
-    // Ctrl+1…9 直接按编号跳（SecureCRT 习惯），不经过输入框
-    press('5', { ctrlKey: true });
-    await sleep(250);
-    check('Ctrl+5 直接跳到第 5 个', app.activeKey === app.tabs[4].key, `active=${app.activeKey}`);
-    press('2', { ctrlKey: true });
-    await sleep(250);
-    check('Ctrl+2 直接跳到第 2 个', app.activeKey === app.tabs[1].key, `active=${app.activeKey}`);
-
-    // Ctrl+Tab 向前循环
-    const beforeNext = app.activeKey;
-    press('Tab', { ctrlKey: true });
-    await sleep(200);
-    check(
-      'Ctrl+Tab 切到下一个',
-      app.activeKey === app.tabs[2].key && app.activeKey !== beforeNext,
-      `active=${app.activeKey}`,
-    );
+    // 单次按键：窗口结束后落在对应终端
+    await gotoTabByNo(5);
+    check('Ctrl+5 跳到第 5 个', app.activeKey === app.tabs[4].key, `active=${app.activeKey}`);
+    await gotoTabByNo(2);
+    check('Ctrl+2 跳到第 2 个', app.activeKey === app.tabs[1].key, `active=${app.activeKey}`);
 
     await createTo(10);
     check('创建第 10 个终端', app.tabs.length === 10, `tabs=${app.tabs.length}`);
+    // 连按两位：Ctrl+1 Ctrl+0 = 第 10 个，不再受 1–9 上限约束
     await gotoTabByNo(10);
-    check('超过 9 个也能按编号跳（第 10 个）', app.activeKey === app.tabs[9].key, `active=${app.activeKey}`);
+    check('连按 Ctrl+1 Ctrl+0 跳到第 10 个', app.activeKey === app.tabs[9].key, `active=${app.activeKey}`);
 
     await createTo(15);
     check('创建 15 个终端', app.tabs.length === 15, `tabs=${app.tabs.length}`);
-    // 15 个标签时 Ctrl+9 应落到第 9 个（编号键只到 9，剩下的靠 Ctrl+Tab / Ctrl+G）
-    press('9', { ctrlKey: true });
-    await sleep(250);
-    check('15 个标签时 Ctrl+9 落到第 9 个', app.activeKey === app.tabs[8].key, `active=${app.activeKey}`);
+    // 超过 9 个后仍可直达任意编号
+    await gotoTabByNo(12);
+    check('连按 Ctrl+1 Ctrl+2 跳到第 12 个', app.activeKey === app.tabs[11].key, `active=${app.activeKey}`);
+    await gotoTabByNo(15);
+    check('连按 Ctrl+1 Ctrl+5 跳到第 15 个', app.activeKey === app.tabs[14].key, `active=${app.activeKey}`);
 
     // ---------------------------------------------------------- 切换保留会话内容
     const probe = app.tabs[0];

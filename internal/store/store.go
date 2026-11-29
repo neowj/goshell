@@ -23,6 +23,8 @@ type Paths struct {
 	HostKeys   string
 	Logs       string
 	Wallpapers string
+	// Credentials 是加密的 SSH/SFTP 密码库（AES-256-GCM）。
+	Credentials string
 }
 
 // Resolve 按平台惯例决定数据目录。
@@ -56,12 +58,13 @@ func Resolve() (Paths, error) {
 		}
 	}
 	p := Paths{
-		Root:       root,
-		Profiles:   filepath.Join(root, "profiles.json"),
-		Settings:   filepath.Join(root, "settings.json"),
-		HostKeys:   filepath.Join(root, "known_hosts.json"),
-		Logs:       filepath.Join(root, "logs"),
-		Wallpapers: filepath.Join(root, "wallpapers"),
+		Root:        root,
+		Profiles:    filepath.Join(root, "profiles.json"),
+		Settings:    filepath.Join(root, "settings.json"),
+		HostKeys:    filepath.Join(root, "known_hosts.json"),
+		Logs:        filepath.Join(root, "logs"),
+		Wallpapers:  filepath.Join(root, "wallpapers"),
+		Credentials: filepath.Join(root, "credentials.json"),
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return Paths{}, err
@@ -81,6 +84,10 @@ type Profile struct {
 	Group    string `json:"group,omitempty"`
 	Accent   string `json:"accent,omitempty"`
 	LastUsed int64  `json:"lastUsed,omitempty"`
+
+	// HasPassword 只在返回给界面时填充：表示这份档案在加密密码库里有一份密码。
+	// 它不写进 profiles.json（保存时永远是零值），密码本身也不在这里。
+	HasPassword bool `json:"hasPassword,omitempty"`
 }
 
 // Settings 是界面与终端的外观配置。

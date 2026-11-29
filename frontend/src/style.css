@@ -3391,3 +3391,21 @@ body.mx-mode .pane.is-mx-sel {
 }
 .sftp-login-toggle:hover { background: rgba(255,255,255,.09); }
 .sftp-login-toggle#sftp-disconnect { margin-left: 6px; }
+
+/* 「记住密码」勾选：跟在密码框下面，压低视觉重量，不抢主操作。 */
+.remember-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+  font-size: 11px;
+  color: var(--fg-dim, rgba(255, 255, 255, 0.55));
+  cursor: pointer;
+  user-select: none;
+}
+.remember-row input[type='checkbox'] {
+  width: 13px;
+  height: 13px;
+  accent-color: var(--accent, #6ea8fe);
+  cursor: pointer;
+}

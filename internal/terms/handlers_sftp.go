@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"time"
 
 	"goshell/internal/sftp"
@@ -44,7 +45,10 @@ func connFromCtx(ctx context.Context) any {
 }
 
 // sftpConnParams 从请求里取出连接凭据（前端从当前 SSH 会话内存带来）。
-func sftpConnParams(raw json.RawMessage) (sftp.ConnInfo, error) {
+//
+// 密码为空时回落到加密密码库：这样"跟随当前 SSH 会话"和"独立登录"都能
+// 免去重复输入。第三个返回值表示本次连接是否要求记住密码。
+func (s *Server) sftpConnParams(raw json.RawMessage) (sftp.ConnInfo, bool, error) {
 	var p struct {
 		Host          string `json:"host"`
 		Port          int    `json:"port"`
@@ -53,17 +57,41 @@ func sftpConnParams(raw json.RawMessage) (sftp.ConnInfo, error) {
 		Password      string `json:"password,omitempty"`
 		KeyPath       string `json:"keyPath,omitempty"`
 		KeyPassphrase string `json:"keyPassphrase,omitempty"`
+		SavePassword  bool   `json:"savePassword,omitempty"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
-		return sftp.ConnInfo{}, err
+		return sftp.ConnInfo{}, false, err
 	}
 	if p.Host == "" || p.User == "" {
-		return sftp.ConnInfo{}, errNoConnParams
+		return sftp.ConnInfo{}, false, errNoConnParams
 	}
 	if p.Port == 0 {
 		p.Port = 22
 	}
-	return sftp.ConnInfo(p), nil
+	if p.Password == "" {
+		if saved := s.creds.Get(p.Host, p.Port, p.User); saved != "" {
+			p.Password = saved
+		}
+	}
+	return sftp.ConnInfo{
+		Host:          p.Host,
+		Port:          p.Port,
+		User:          p.User,
+		AuthType:      p.AuthType,
+		Password:      p.Password,
+		KeyPath:       p.KeyPath,
+		KeyPassphrase: p.KeyPassphrase,
+	}, p.SavePassword, nil
+}
+
+// rememberSFTP 在连接确认可用后把密码写进加密库（用户勾了"记住密码"才写）。
+func (s *Server) rememberSFTP(cfg sftp.ConnInfo, save bool) {
+	if !save || cfg.Password == "" {
+		return
+	}
+	if err := s.creds.Set(cfg.Host, cfg.Port, cfg.User, cfg.Password); err != nil {
+		log.Printf("保存 SFTP 密码失败：%v", err)
+	}
 }
 
 // rpcSftpBrowse 列远端目录。
@@ -74,7 +102,7 @@ func (s *Server) rpcSftpBrowse(raw json.RawMessage) (any, *rpcError) {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &rpcError{Code: "bad_params", Message: "参数格式错误"}
 	}
-	cfg, cerr := sftpConnParams(raw)
+	cfg, save, cerr := s.sftpConnParams(raw)
 	if cerr != nil {
 		return nil, &rpcError{Code: "bad_params", Message: cerr.Error()}
 	}
@@ -82,12 +110,13 @@ func (s *Server) rpcSftpBrowse(raw json.RawMessage) (any, *rpcError) {
 	if err != nil {
 		return nil, &rpcError{Code: "browse_failed", Message: err.Error()}
 	}
+	s.rememberSFTP(cfg, save)
 	return map[string]any{"entries": entries}, nil
 }
 
 // rpcSftpHome 返回远端主目录。
 func (s *Server) rpcSftpHome(raw json.RawMessage) (any, *rpcError) {
-	cfg, cerr := sftpConnParams(raw)
+	cfg, save, cerr := s.sftpConnParams(raw)
 	if cerr != nil {
 		return nil, &rpcError{Code: "bad_params", Message: cerr.Error()}
 	}
@@ -95,6 +124,7 @@ func (s *Server) rpcSftpHome(raw json.RawMessage) (any, *rpcError) {
 	if err != nil {
 		return nil, &rpcError{Code: "browse_failed", Message: err.Error()}
 	}
+	s.rememberSFTP(cfg, save)
 	return map[string]any{"home": home}, nil
 }
 
@@ -169,7 +199,7 @@ func (s *Server) rpcSftpStart(ctx context.Context, raw json.RawMessage) (any, *r
 		return nil, &rpcError{Code: "bad_token", Message: "本地路径凭据已失效，请重新选择文件"}
 	}
 
-	cfg, cerr := sftpConnParams(raw)
+	cfg, _, cerr := s.sftpConnParams(raw)
 	if cerr != nil {
 		return nil, &rpcError{Code: "bad_params", Message: cerr.Error()}
 	}
@@ -243,7 +273,7 @@ func (s *Server) rpcSftpContinue(ctx context.Context, raw json.RawMessage) (any,
 	if err := json.Unmarshal(raw, &p); err != nil || p.ID == "" {
 		return nil, &rpcError{Code: "bad_params", Message: "参数格式错误"}
 	}
-	cfg, cerr := sftpConnParams(raw)
+	cfg, _, cerr := s.sftpConnParams(raw)
 	if cerr != nil {
 		return nil, &rpcError{Code: "bad_params", Message: cerr.Error()}
 	}

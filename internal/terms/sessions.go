@@ -101,6 +101,10 @@ type sshParams struct {
 	KeyPath       string `json:"keyPath,omitempty"`
 	KeyPassphrase string `json:"keyPassphrase,omitempty"`
 	Title         string `json:"title,omitempty"`
+
+	// SavePassword 表示用户勾了"记住密码"：认证成功后把密码写进加密密码库，
+	// 下次连接不用再输。取消勾选则删除已存的那一份。
+	SavePassword bool `json:"savePassword,omitempty"`
 }
 
 // openSessionCtx 与 openSession 相同，但会在连接建立后检查 ctx：
@@ -167,7 +171,7 @@ func (s *Server) openSSH(ctx context.Context, p openParams) (*termSession, error
 	params := p.SSH
 	profileID := p.ProfileID
 
-	// 档案可以作为参数来源，但密码永远来自本次请求，不落盘。
+	// 档案提供除密码外的连接信息；密码优先用本次请求的，其次用密码库里存的。
 	if params == nil && profileID != "" {
 		for _, pr := range s.st.Profiles() {
 			if pr.ID == profileID {
@@ -185,6 +189,19 @@ func (s *Server) openSSH(ctx context.Context, p openParams) (*termSession, error
 	}
 	if params == nil {
 		return nil, fmt.Errorf("缺少 SSH 连接参数")
+	}
+
+	// 本次没带密码就从加密库里取：勾过"记住密码"的主机，重连和重启后
+	// 都不再要求手动输入。取不到也不报错，交给 SSH 层给出认证失败原因。
+	//
+	// providedPassword 区分"用户这次填的"和"从库里补的"：只有前者才按
+	// 勾选状态写库/删库。否则从档案点连接（表单里没有密码）会被当成
+	// "用户取消了记住"，把好端端的密码删掉。
+	providedPassword := params.Password != ""
+	if params.Password == "" {
+		if saved := s.creds.Get(params.Host, params.Port, params.User); saved != "" {
+			params.Password = saved
+		}
 	}
 
 	cfg := sshx.Config{
@@ -210,6 +227,16 @@ func (s *Server) openSSH(ctx context.Context, p openParams) (*termSession, error
 	sess, err := s.sshPool.Dial(cfg)
 	if err != nil {
 		return nil, err
+	}
+
+	// 认证成功才动密码库：失败时留着上一次的密码，用户改对后自然会覆盖。
+	// 只在"密码认证"下管理，避免用私钥/agent 登录时误删已经存好的密码。
+	if params.AuthType == "password" && providedPassword {
+		if params.SavePassword {
+			_ = s.creds.Set(params.Host, params.Port, params.User, params.Password)
+		} else {
+			_ = s.creds.Delete(params.Host, params.Port, params.User)
+		}
 	}
 	// 握手期间用户可能已经关窗口/刷新页面：这条会话没有观众了，
 	// 直接关掉把引用还回池子，不要留在注册表里。

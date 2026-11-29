@@ -49,6 +49,8 @@ export type Profile = {
   /** 自定义分组名，空表示未分组。 */
   group?: string;
   lastUsed?: number;
+  /** 后端标记：这份档案在加密密码库里存有密码。 */
+  hasPassword?: boolean;
 };
 
 export type SshRequest = {
@@ -61,6 +63,8 @@ export type SshRequest = {
   keyPassphrase?: string;
   title?: string;
   profileId?: string;
+  /** 勾了"记住密码"：认证成功后由后端加密保存，下次不用再输。 */
+  savePassword?: boolean;
 };
 
 export type Tab = {
@@ -820,6 +824,7 @@ export class App {
             keyPath: req.keyPath,
             keyPassphrase: req.keyPassphrase,
             title: tab.title,
+            savePassword: req.savePassword,
           },
           cols: tab.view.cols,
           rows: tab.view.rows,
@@ -1164,58 +1169,56 @@ export class App {
   }
 
   /**
-   * 按编号跳转：唤起一个输入框，输入几就跳第几个。
+   * Ctrl+数字 的续输窗口（毫秒）。
    *
-   * 与 Ctrl+1…9（直接跳第 N 个）并存：那边最多到 9，标签超过九个之后
-   * 用这个——输一个数就行，对多少个标签都成立。
+   * 连按可以组成任意位数（Ctrl+1 Ctrl+2 → 第 12 个），所以不能按一下就跳：
+   * 必须等一个极短的窗口，确认用户没有继续按数字。260ms 比正常连按间隔
+   * 宽裕，单次跳转的体感延迟又几乎察觉不到。
    */
-  private promptTabNo(): void {
-    document.querySelector('.goto-no')?.remove();
+  private static readonly GOTO_WINDOW_MS = 260;
+  private gotoDigits = '';
+  private gotoTimer = 0;
 
-    const total = this.tabs.length;
-    if (!total) return;
+  /**
+   * 累积一位编号。窗口内的按键拼成多位数，窗口结束就跳转。
+   * 标签栏本身带编号徽标，这里只做"按数字直达"，不设 1–9 的上限。
+   */
+  private pushGotoDigit(digit: string): void {
+    if (this.gotoTimer) window.clearTimeout(this.gotoTimer);
+    this.gotoDigits += digit;
+    // 位数超过终端总数就不会有合法编号了：只保留最后几位，避免输错时越等越长。
+    const maxDigits = String(this.tabs.length).length;
+    if (this.gotoDigits.length > maxDigits) this.gotoDigits = digit;
 
-    const box = document.createElement('div');
-    box.className = 'goto-no';
-    box.innerHTML = `<span>跳到终端（1–${total}）</span><input type="text" inputmode="numeric" placeholder="编号" />`;
-    document.getElementById('stage')?.append(box);
-
-    const input = box.querySelector('input')!;
-    const close = () => box.remove();
-    input.focus();
-
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close();
-        return;
-      }
-      if (e.key !== 'Enter') return;
-      e.preventDefault();
-      const n = Number.parseInt(input.value.trim(), 10);
-      close();
+    this.showGotoHint(this.gotoDigits);
+    this.gotoTimer = window.setTimeout(() => {
+      const n = Number.parseInt(this.gotoDigits, 10);
+      this.gotoDigits = '';
+      this.gotoTimer = 0;
+      this.hideGotoHint();
       if (Number.isFinite(n) && n >= 1 && n <= this.tabs.length) this.gotoTab(n - 1);
-    });
-    input.addEventListener('blur', close);
+    }, App.GOTO_WINDOW_MS);
+  }
+
+  /** 输入期间的轻量提示，复用编号条的样式；只显示数字，不抢焦点。 */
+  private showGotoHint(digits: string): void {
+    let box = document.querySelector<HTMLElement>('.goto-no');
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'goto-no';
+      document.getElementById('stage')?.append(box);
+    }
+    box.textContent = `跳到终端 ${digits}`;
+  }
+
+  private hideGotoHint(): void {
+    document.querySelector('.goto-no')?.remove();
   }
 
   /** 切到标签栏里第 index 个终端（从 0 起）。不存在则忽略。 */
   gotoTab(index: number): void {
     const tab = this.tabs[index];
     if (tab) this.activateTab(tab.key);
-  }
-
-  /**
-   * 按标签顺序循环切换。
-   *
-   * 只改变哪个标签显示在格子里，终端实例、PTY/SSH 会话和缓冲区都不动，
-   * 所以切走再切回来，进程还在、输出还在。
-   */
-  cycleTab(step: number): void {
-    if (this.tabs.length < 2) return;
-    const current = this.tabs.findIndex((t) => t.key === this.activeKey);
-    const next = (current + step + this.tabs.length) % this.tabs.length;
-    this.activateTab(this.tabs[next].key);
   }
 
   // ------------------------------------------------------------ 布局
@@ -1839,9 +1842,7 @@ export class App {
     // 加一个快捷键 = config/shortcuts.ts 加一条 + 这里加一行。
     const actions: Record<ShortcutAction, () => void> = {
       'new-terminal': () => void this.newLocal(),
-      'goto-tab-no': () => this.promptTabNo(),
-      'next-tab': () => this.cycleTab(1),
-      'goto-tab': () => {}, // 编号来自按键本身，在下面的 keydown 里直接处理
+      'goto-tab': () => {}, // 编号来自按键本身，在下面的 keydown 里累积处理
       split: () => this.setLayout('cols2'),
       'close-terminal': () => {
         if (this.activeKey) this.closeTab(this.activeKey);
@@ -1885,11 +1886,17 @@ export class App {
         e.preventDefault();
         e.stopPropagation();
 
-        // Ctrl+1…9：跳到第 N 个终端。编号在事故现场（按键）里，不在动作表里。
+        // Ctrl+数字：编号在按键里，连按可组成任意位数（Ctrl+1 Ctrl+2 = 12）。
         if (hit.action === 'goto-tab') {
-          const n = Number.parseInt(e.key, 10);
-          if (n >= 1 && n <= 9) this.gotoTab(n - 1);
+          this.pushGotoDigit(e.key);
           return;
+        }
+        // 按了其他快捷键，说明编号输入被打断，撤掉未完成的缓冲与提示。
+        if (this.gotoTimer) {
+          window.clearTimeout(this.gotoTimer);
+          this.gotoTimer = 0;
+          this.gotoDigits = '';
+          this.hideGotoHint();
         }
         actions[hit.action]();
       },

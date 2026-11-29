@@ -99,12 +99,13 @@ func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	paths := store.Paths{
-		Root:       dir,
-		Profiles:   filepath.Join(dir, "profiles.json"),
-		Settings:   filepath.Join(dir, "settings.json"),
-		HostKeys:   filepath.Join(dir, "known_hosts.json"),
-		Logs:       filepath.Join(dir, "logs"),
-		Wallpapers: filepath.Join(dir, "wallpapers"),
+		Root:        dir,
+		Profiles:    filepath.Join(dir, "profiles.json"),
+		Settings:    filepath.Join(dir, "settings.json"),
+		HostKeys:    filepath.Join(dir, "known_hosts.json"),
+		Logs:        filepath.Join(dir, "logs"),
+		Wallpapers:  filepath.Join(dir, "wallpapers"),
+		Credentials: filepath.Join(dir, "credentials.json"),
 	}
 	if err := os.MkdirAll(paths.Logs, 0o700); err != nil {
 		t.Fatal(err)

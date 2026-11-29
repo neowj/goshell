@@ -19,6 +19,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"goshell/internal/clictx"
+	"goshell/internal/creds"
 	"goshell/internal/files"
 	"goshell/internal/otp"
 	"goshell/internal/ptyx"
@@ -53,6 +54,9 @@ type Server struct {
 	otp      *otp.Store
 	// snips 是命令片段库，落盘加密（AES-256-GCM）。
 	snips *snippets.Store
+
+	// creds 是用户选择记住的 SSH/SFTP 密码，加密落盘（AES-256-GCM）。
+	creds *creds.Store
 
 	// updater 检查 GitHub Releases；openURL 由 main 注入以打开发布页。
 	updater *updater.Checker
@@ -97,6 +101,12 @@ func New(st *store.Store, hostKeys *sshx.HostKeyStore, version string) *Server {
 		log.Printf("加载命令片段失败：%v", err)
 	}
 
+	// 密码库同理：打不开就当没有，用户重新输一次即可，不能让程序起不来。
+	credStore, err := creds.Open(st.Paths().Root, st.Paths().Credentials)
+	if err != nil {
+		log.Printf("加载密码库失败：%v", err)
+	}
+
 	srv := &Server{
 		version:     version,
 		st:          st,
@@ -106,6 +116,7 @@ func New(st *store.Store, hostKeys *sshx.HostKeyStore, version string) *Server {
 		sftpPicks:   map[string]sftpPick{},
 		otp:         otpStore,
 		snips:       snipStore,
+		creds:       credStore,
 		updater:     updater.New(updater.DefaultEndpoint, filepath.Join(st.Paths().Root, "update.json")),
 		sessions:    map[string]*termSession{},
 		reqSlots:    make(chan struct{}, 16),
@@ -375,7 +386,7 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 	case "term.resume":
 		return s.rpcTermResume(ctx, params)
 	case "profile.list":
-		return s.st.Profiles(), nil
+		return s.listProfiles(), nil
 	case "ssh.keys":
 		return sshx.DiscoverKeys(sshx.DefaultSSHDir()), nil
 	case "file.pick":

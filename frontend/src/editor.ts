@@ -34,6 +34,26 @@ export type Preview = {
   html?: string;
   note?: string;
   size: number;
+  /** 打开时的修改时间（毫秒），二进制写回时用来发现外部修改。 */
+  modTime?: number;
+  /** PDF 页数。 */
+  pages?: number;
+};
+
+export type VersionEntry = {
+  id: string;
+  time: number;
+  blob: string;
+  size: number;
+  /** baseline 会话基线 / anchor 定时锚点 / mark 手动标记 */
+  kind: 'baseline' | 'anchor' | 'mark';
+};
+
+export type VersionSession = {
+  id: string;
+  start: number;
+  end: number;
+  entries: VersionEntry[];
 };
 
 export type EditorHooks = {
@@ -50,11 +70,105 @@ export type EditorHooks = {
   onReveal: (path: string) => void;
   /** 交给系统默认应用打开（旧版 Office、超大 PDF 的兜底）。 */
   onOpenExternal: (path: string) => void;
+  /** 列出某个文件的历史版本。 */
+  onHistory: (path: string) => Promise<{ sessions: VersionSession[]; binary: boolean }>;
+  /** 读取某个历史版本的内容，用于恢复前对比。 */
+  onHistoryRead: (path: string, id: string) => Promise<{ binary: boolean; content?: string; size: number }>;
+  /** 手动记一版当前内容（面板上的"存个标记"）。 */
+  onHistoryMark: (path: string, content: string) => Promise<void>;
+  /** 把某个版本写回文件；返回恢复后的文档/预览，供界面立即刷新。 */
+  onRestore: (path: string, id: string, modTime: number) => Promise<{ kind: string; doc?: Doc; preview?: Preview }>;
+  /** 把表格单元格改动写回 xlsx。 */
+  onXlsxSave: (
+    path: string,
+    edits: Array<{ sheet: string; ref: string; value: string }>,
+    modTime: number,
+  ) => Promise<{ modTime: number; size: number }>;
+  /** PDF 页面编辑（旋转 / 删页），返回重新打开后的预览。 */
+  onPdfEdit: (
+    path: string,
+    action: string,
+    page: number,
+    modTime: number,
+  ) => Promise<{ kind: string; doc?: Doc; preview?: Preview }>;
   onClose: () => void;
 };
 
 const esc = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** 历史面板里的人类可读体积。 */
+function formatSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+type DiffRow = { kind: 'same' | 'add' | 'del'; text: string };
+
+/**
+ * 行级 LCS 对比。before = 历史版本，after = 当前内容。
+ *
+ * 超过 cap 行直接放弃（返回 null）：O(n·m) 的表在界面线程里跑大文件会卡死，
+ * 那种时候"能恢复"比"能逐行看"更重要。
+ */
+function diffLines(before: string[], after: string[], cap = 800): DiffRow[] | null {
+  const n = before.length;
+  const m = after.length;
+  if (n > cap || m > cap) return null;
+
+  const w = m + 1;
+  const dp = new Uint32Array((n + 1) * w);
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i * w + j] =
+        before[i] === after[j]
+          ? dp[(i + 1) * w + j + 1] + 1
+          : Math.max(dp[(i + 1) * w + j], dp[i * w + j + 1]);
+    }
+  }
+
+  const rows: DiffRow[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (before[i] === after[j]) {
+      rows.push({ kind: 'same', text: before[i] });
+      i++;
+      j++;
+    } else if (dp[(i + 1) * w + j] >= dp[i * w + j + 1]) {
+      rows.push({ kind: 'del', text: before[i] });
+      i++;
+    } else {
+      rows.push({ kind: 'add', text: after[j] });
+      j++;
+    }
+  }
+  while (i < n) rows.push({ kind: 'del', text: before[i++] });
+  while (j < m) rows.push({ kind: 'add', text: after[j++] });
+  return rows;
+}
+
+/** 会话标题："今天 14:30 的编辑" / "昨天 20:10 的编辑" / "11月28日 14:30 的编辑"。 */
+function sessionLabel(ms: number): string {
+  const d = new Date(ms);
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.toDateString() === now.toDateString()) return `今天 ${hm} 的编辑`;
+  const y = new Date(now);
+  y.setDate(y.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return `昨天 ${hm} 的编辑`;
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hm} 的编辑`;
+}
+
+function renderDiffRow(r: DiffRow): HTMLElement {
+  const div = document.createElement('div');
+  div.className = `ed-diff-line is-${r.kind}`;
+  const mark = r.kind === 'add' ? '+' : r.kind === 'del' ? '-' : ' ';
+  div.textContent = `${mark} ${r.text}`;
+  return div;
+}
 
 /** 占位符：把已生成的 HTML 片段先抽出来，避免后续正则改到标签内部。 */
 class Holds {
@@ -132,6 +246,20 @@ function hlJSON(text: string): string {
     .join('\n');
 }
 
+/**
+ * YAML 的缩进参考线。
+ *
+ * 把每两个空格包成一个 span，靠内阴影画一条竖线（inset 不影响布局宽度，
+ * 所以和上层 textarea 的字符位置仍然逐像素对齐）。连续几行的同层缩进
+ * 自然接成一条贯穿的竖线，就是截图里那种效果。
+ */
+function indentGuides(indent: string): string {
+  let out = '';
+  let i = 0;
+  for (; i + 2 <= indent.length; i += 2) out += '<span class="ig">  </span>';
+  return out + esc(indent.slice(i));
+}
+
 function hlYAML(text: string): string {
   const valueRe =
     /("(?:\\.|[^"\\])*"|'(?:''|[^'])*')|(-?\d+(?:\.\d+)?)|\b(true|false|null|yes|no|on|off)\b/gi;
@@ -159,14 +287,17 @@ function hlYAML(text: string): string {
   return text
     .split('\n')
     .map((line) => {
-      if (/^\s*#/.test(line)) return span('tok-com', esc(line));
+      if (/^\s*#/.test(line)) {
+        const m = /^(\s*)(.*)$/.exec(line)!;
+        return indentGuides(m[1]) + span('tok-com', esc(m[2]));
+      }
       if (/^\s*(---|\.\.\.)\s*$/.test(line)) return span('tok-punc', esc(line));
 
       const kv = /^(\s*)(-\s+)?([A-Za-z0-9_.\-"'/]+)(\s*:)(.*)$/.exec(line);
       if (kv) {
         const [, indent, dash, key, colon, rest] = kv;
         return (
-          esc(indent) +
+          indentGuides(indent) +
           (dash ? span('tok-punc', esc(dash)) : '') +
           span('tok-key', esc(key)) +
           span('tok-punc', esc(colon)) +
@@ -176,9 +307,10 @@ function hlYAML(text: string): string {
 
       const li = /^(\s*)(-\s+)(.*)$/.exec(line);
       if (li) {
-        return esc(li[1]) + span('tok-punc', esc(li[2])) + value(li[3]);
+        return indentGuides(li[1]) + span('tok-punc', esc(li[2])) + value(li[3]);
       }
-      return value(line);
+      const plain = /^(\s*)(.*)$/.exec(line)!;
+      return indentGuides(plain[1]) + value(plain[2]);
     })
     .join('\n');
 }
@@ -341,6 +473,8 @@ export class EditorPane {
   /** PDF/图片的临时 Object URL，切换文件时必须回收，否则 blob 会一直驻留内存。 */
   private blobUrl: string | null = null;
   private previewPath = '';
+  /** 预览打开时的修改时间，PDF 写回时用于冲突检查。 */
+  private previewModTime = 0;
   private outlineEl: HTMLDivElement;
   private mdHost: HTMLDivElement;
   private gutterEl: HTMLDivElement;
@@ -357,6 +491,11 @@ export class EditorPane {
   private hlTimer: number | null = null;
   private conflict = false;
 
+  /** Excel 编辑：待保存的单元格改动，键是 sheet|ref。 */
+  private xlsxEdits = new Map<string, { sheet: string; ref: string; value: string }>();
+  private xlsxModTime = 0;
+  private xlsxTimer: number | null = null;
+
   constructor(hooks: EditorHooks) {
     this.hooks = hooks;
 
@@ -371,10 +510,25 @@ export class EditorPane {
         </div>
         <span class="ed-lang">—</span>
         <span class="ed-state">—</span>
+        <button class="ed-btn" data-ed="history" title="历史版本（最近 20 次）">历史</button>
         <button class="ed-btn" data-ed="external" title="用系统应用打开" hidden>系统打开</button>
         <button class="ed-btn" data-ed="reveal" title="在文件管理器中显示">定位</button>
         <button class="ed-btn ed-close" data-ed="close" title="关闭编辑器">✕</button>
       </header>
+      <div class="ed-history" hidden>
+        <div class="ed-history-head">
+          <span>历史版本（最近 30 天）</span>
+          <span class="ed-history-actions">
+            <button class="ed-btn" data-ed="history-mark" title="把当前内容立刻记一版">存个标记</button>
+            <button class="ed-history-x" data-ed="history-close" title="关闭">✕</button>
+          </span>
+        </div>
+        <ul class="ed-history-list"></ul>
+        <div class="ed-history-diff" hidden>
+          <div class="ed-diff-head"><span class="ed-diff-title">与当前内容对比</span><button class="ed-history-x" data-ed="diff-close" title="收起">✕</button></div>
+          <div class="ed-diff-body"></div>
+        </div>
+      </div>
       <div class="ed-body">
         <div class="ed-outline" hidden></div>
         <div class="ed-gutter"></div>
@@ -409,6 +563,16 @@ export class EditorPane {
     });
     this.el.querySelector('[data-ed="external"]')!.addEventListener('click', () => {
       if (this.previewPath) this.hooks.onOpenExternal(this.previewPath);
+    });
+    this.el.querySelector('[data-ed="history"]')!.addEventListener('click', () => void this.openHistory());
+    this.el.querySelector('[data-ed="history-close"]')!.addEventListener('click', () => {
+      const panel = this.el.querySelector<HTMLElement>('.ed-history');
+      if (panel) panel.hidden = true;
+    });
+    this.el.querySelector('[data-ed="history-mark"]')!.addEventListener('click', () => void this.markVersion());
+    this.el.querySelector('[data-ed="diff-close"]')!.addEventListener('click', () => {
+      const diff = this.el.querySelector<HTMLElement>('.ed-history-diff');
+      if (diff) diff.hidden = true;
     });
     this.el.querySelector('.ed-force')!.addEventListener('click', () => void this.save(true));
 
@@ -499,9 +663,12 @@ export class EditorPane {
     return !this.el.hidden;
   }
 
-  /** 打开一个文档（内容已由后端读好）。 */
-  open(doc: Doc): void {
-    this.flushPendingSave();
+  /** 打开一个文档（内容已由后端读好）。flush=false 用于恢复历史后直接换内容。 */
+  open(doc: Doc, flush = true): void {
+    if (flush) {
+      this.flushPendingSave();
+      this.flushXlsx();
+    }
     // 上一份文档的"在途保存"可能还挂着 closing 标记（保存落地后补关）。
     // 现在打开的是新文档，那个收尾不能再执行——否则刚打开就被隐藏。
     this.closing = false;
@@ -516,6 +683,8 @@ export class EditorPane {
     this.previewPath = '';
     this.revokeBlob();
     this.setExternal(false);
+    const hp = this.el.querySelector<HTMLElement>('.ed-history');
+    if (hp) hp.hidden = true;
 
     this.nameEl.textContent = doc.name;
     this.pathEl.textContent = doc.dir;
@@ -551,6 +720,7 @@ export class EditorPane {
   }
 
   close(): void {
+    this.flushXlsx();
     // 关掉编辑器不等于丢弃改动：自动保存的承诺要兑现到最后一刻。
     // 有保存正在途时不能直接置空 doc——flush 会被 saving 挡掉，
     // 最后一段编辑就丢了。挂起收尾，等在途保存落地（或补一刀）再关。
@@ -578,6 +748,7 @@ export class EditorPane {
    */
   openPreview(pv: Preview): void {
     this.flushPendingSave();
+    this.flushXlsx();
     // 同 open()：旧文档的在途保存不得把新打开的预览关掉。
     this.closing = false;
     this.doc = null;
@@ -595,12 +766,15 @@ export class EditorPane {
     this.mdHost.hidden = true;
     this.outlineEl.hidden = true;
     this.docHost.hidden = false;
+    const hp = this.el.querySelector<HTMLElement>('.ed-history');
+    if (hp) hp.hidden = true;
 
     this.nameEl.textContent = pv.name;
     this.pathEl.textContent = pv.dir;
     this.pathEl.title = pv.path;
     this.langEl.textContent = KIND_LABEL[pv.kind] ?? pv.kind;
     this.previewPath = pv.path;
+    this.previewModTime = pv.modTime ?? 0;
     this.setState(pv.kind === 'pdf' || pv.kind === 'image' ? '只读预览' : '只读');
 
     // 只有真读不了的东西才需要"系统打开"；能预览的给个按钮反而误导。
@@ -631,11 +805,69 @@ export class EditorPane {
       } else {
         // WKWebView 内建 PDF 渲染；万一某台机器上是空白，
         // 头部的"系统打开"就是出路，不给用户留死胡同。
+        const wrap = document.createElement('div');
+        wrap.className = 'pv-pdf-wrap';
+
+        const bar = document.createElement('div');
+        bar.className = 'pv-pdf-bar';
+        const count = document.createElement('span');
+        count.className = 'pv-pdf-count';
+        count.textContent = pv.pages ? `共 ${pv.pages} 页` : '';
+        bar.append(count);
+
+        const mkBtn = (label: string, title: string, fn: () => void) => {
+          const b = document.createElement('button');
+          b.className = 'ed-btn';
+          b.textContent = label;
+          b.title = title;
+          b.addEventListener('click', fn);
+          bar.append(b);
+          return b;
+        };
+
+        const runEdit = async (action: string, page = 0) => {
+          bar.querySelectorAll('button').forEach((b) => ((b as HTMLButtonElement).disabled = true));
+          this.setState('处理中…');
+          try {
+            const res = await this.hooks.onPdfEdit(this.previewPath, action, page, this.previewModTime);
+            if (res.preview) this.openPreview(res.preview);
+            else if (res.doc) this.open(res.doc);
+          } catch (err) {
+            this.setState(`操作失败：${(err as Error).message}`);
+            bar.querySelectorAll('button').forEach((b) => ((b as HTMLButtonElement).disabled = false));
+          }
+        };
+
+        mkBtn('左转 90°', '所有页面逆时针旋转 90°', () => void runEdit('rotate-ccw'));
+        mkBtn('右转 90°', '所有页面顺时针旋转 90°', () => void runEdit('rotate-cw'));
+
+        const pageInput = document.createElement('input');
+        pageInput.className = 'pv-pdf-page';
+        pageInput.type = 'number';
+        pageInput.min = '1';
+        pageInput.value = '1';
+        pageInput.title = '要删除的页码';
+        if (pv.pages && pv.pages > 1) pageInput.max = String(pv.pages);
+        bar.append(pageInput);
+
+        const del = mkBtn('删除该页', '删除上面输入的页码', () => {
+          const n = Number.parseInt(pageInput.value, 10);
+          if (!Number.isFinite(n) || n < 1) {
+            this.setState('请输入有效页码');
+            return;
+          }
+          if (!window.confirm(`删除第 ${n} 页？会先存一版历史，可以恢复。`)) return;
+          void runEdit('delete', n);
+        });
+        if (pv.pages && pv.pages <= 1) del.disabled = true;
+
         const frame = document.createElement('iframe');
         frame.className = 'pv-pdf';
         frame.title = pv.name;
         frame.src = url;
-        this.docHost.append(frame);
+
+        wrap.append(bar, frame);
+        this.docHost.append(wrap);
       }
       return;
     }
@@ -646,6 +878,7 @@ export class EditorPane {
       // 内容是后端用 html.EscapeString 生成的结构化标签，不含脚本。
       box.innerHTML = pv.html ?? '';
       this.docHost.append(box);
+      if (pv.kind === 'xlsx') this.setupXlsxEdit(pv);
       return;
     }
 
@@ -657,9 +890,75 @@ export class EditorPane {
     this.docHost.append(box);
   }
 
+  /**
+   * Excel 编辑模式：每个单元格可改，停手 1 秒后自动写回。
+   *
+   * 只把改过的单元格发给后端，后端在原 xlsx 上定点替换——
+   * 其余单元格的样式、公式、合并关系都不动。
+   */
+  private setupXlsxEdit(pv: Preview): void {
+    this.xlsxEdits.clear();
+    this.xlsxModTime = pv.modTime ?? 0;
+
+    this.docHost.querySelectorAll<HTMLElement>('[data-ref]').forEach((cell) => {
+      cell.contentEditable = 'true';
+      cell.spellcheck = false;
+      cell.classList.add('pv-edit');
+
+      cell.addEventListener('input', () => {
+        const sheet = cell.closest<HTMLElement>('[data-sheet]')?.dataset.sheet ?? '';
+        const ref = cell.dataset.ref;
+        if (!sheet || !ref) return;
+        this.xlsxEdits.set(`${sheet}|${ref}`, { sheet, ref, value: cell.textContent ?? '' });
+        this.setState('未保存');
+        this.scheduleXlsxSave();
+      });
+      cell.addEventListener('keydown', (e) => {
+        // 表格里 Enter 应该是"改完了"，换行没有意义。
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          cell.blur();
+        }
+      });
+    });
+  }
+
+  private scheduleXlsxSave(): void {
+    if (this.xlsxTimer) window.clearTimeout(this.xlsxTimer);
+    this.xlsxTimer = window.setTimeout(() => {
+      this.xlsxTimer = null;
+      void this.saveXlsx();
+    }, 1000);
+  }
+
+  /** 离开表格/关闭面板前把未落盘的单元格改动补写掉。 */
+  private flushXlsx(): void {
+    if (this.xlsxTimer) {
+      window.clearTimeout(this.xlsxTimer);
+      this.xlsxTimer = null;
+    }
+    if (this.xlsxEdits.size > 0) void this.saveXlsx();
+  }
+
+  private async saveXlsx(): Promise<void> {
+    if (!this.previewPath || this.xlsxEdits.size === 0) return;
+    const edits = [...this.xlsxEdits.values()];
+    this.xlsxEdits.clear();
+    this.setState('保存中…');
+    try {
+      const res = await this.hooks.onXlsxSave(this.previewPath, edits, this.xlsxModTime);
+      this.xlsxModTime = res.modTime;
+      this.setState('已保存 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false }));
+    } catch (err) {
+      // 失败把改动放回队列，下一次输入或关闭时重试，不丢用户刚敲的字。
+      for (const e of edits) this.xlsxEdits.set(`${e.sheet}|${e.ref}`, e);
+      this.setState('保存失败');
+      console.error('[goshell] 表格保存失败', err);
+    }
+  }
+
   /** 恢复上次拖出来的高度：面板位置是用户的习惯，不该每次重开都回到默认。 */
-  private applySavedHeight(): void {
-    const stage = this.el.parentElement;
+  private applySavedHeight(): void {    const stage = this.el.parentElement;
     const saved = Number(localStorage.getItem('goshell:editor-h') || 0);
     if (!stage || !saved) return;
     // 必须给终端留出空间：存下来的高度可能比当前窗口还高（换过窗口大小、
@@ -830,6 +1129,156 @@ export class EditorPane {
         this.scheduleSave();
       }
     }
+  }
+
+  /**
+   * 历史版本面板：列出最近 30 天的版本，可对比、可恢复。
+   *
+   * 恢复前先看一眼差异——"点了恢复结果回到三小时前"比"恢复没反应"更糟。
+   * 恢复流程也修过一个真实缺陷：以前恢复后走 open()，而 open() 会先
+   * flushPendingSave，把编辑器里的旧内容又写回磁盘、盖掉刚恢复的版本。
+   * 现在恢复前主动落盘当前内容，再用 flush=false 重新载入。
+   */
+  private async openHistory(): Promise<void> {
+    const path = this.doc?.path ?? this.previewPath;
+    if (!path) return;
+    const panel = this.el.querySelector<HTMLElement>('.ed-history')!;
+    const list = panel.querySelector<HTMLUListElement>('.ed-history-list')!;
+    const diffBox = panel.querySelector<HTMLElement>('.ed-history-diff')!;
+    const diffBody = panel.querySelector<HTMLElement>('.ed-diff-body')!;
+    panel.hidden = false;
+    diffBox.hidden = true;
+    list.replaceChildren(this.historyHint('读取中…'));
+
+    let sessions: VersionSession[] = [];
+    try {
+      sessions = (await this.hooks.onHistory(path)).sessions ?? [];
+    } catch (err) {
+      list.replaceChildren(this.historyHint(`读取失败：${(err as Error).message}`));
+      return;
+    }
+    if (sessions.length === 0) {
+      list.replaceChildren(this.historyHint('还没有历史版本——打开或保存过这个文件才会产生。'));
+      return;
+    }
+
+    const showDiff = async (e: VersionEntry): Promise<void> => {
+      diffBox.hidden = false;
+      diffBody.replaceChildren(this.historyHint('读取中…'));
+      try {
+        const res = await this.hooks.onHistoryRead(path, e.id);
+        if (res.binary) {
+          diffBody.replaceChildren(
+            this.historyHint(`二进制文件（${formatSize(res.size)}），无法逐行对比；恢复前会自动快照当前版本。`),
+          );
+          return;
+        }
+        const before = String(res.content ?? '').split('\n');
+        const after = this.currentText().split('\n');
+        const rows = diffLines(before, after);
+        if (!rows) {
+          diffBody.replaceChildren(this.historyHint('内容过长，无法逐行对比；可以直接恢复，恢复前会快照当前版本。'));
+          return;
+        }
+        diffBody.replaceChildren(...rows.map(renderDiffRow));
+      } catch (err) {
+        diffBody.replaceChildren(this.historyHint(`读取失败：${(err as Error).message}`));
+      }
+    };
+
+    const restore = async (e: VersionEntry): Promise<void> => {
+      if (!window.confirm('恢复这个版本？当前内容会先存为一版历史，可以再退回。')) return;
+      try {
+        // 先把编辑器里未保存的内容落盘：否则恢复完成后它可能被 flush 回去。
+        if (this.doc && this.dirty) await this.save(false);
+        if (this.doc && this.dirty) throw new Error('当前内容保存失败，已取消恢复');
+        const res = await this.hooks.onRestore(path, e.id, this.doc?.modTime ?? this.previewModTime);
+        panel.hidden = true;
+        diffBox.hidden = true;
+        // flush=false：恢复后不能再把旧内容写回磁盘。
+        if (res.kind === 'text' && res.doc) this.open(res.doc, false);
+        else if (res.preview) this.openPreview(res.preview);
+      } catch (err) {
+        this.setState(`恢复失败：${(err as Error).message}`);
+      }
+    };
+
+    const rows: HTMLElement[] = [];
+    for (const s of sessions) {
+      const head = document.createElement('li');
+      head.className = 'ed-history-session';
+      const title = document.createElement('span');
+      title.textContent = sessionLabel(s.start);
+      const count = document.createElement('span');
+      count.className = 'ed-history-size';
+      count.textContent = `${s.entries.length} 版`;
+      head.append(title, count);
+      rows.push(head);
+
+      // 组内新的在前，和整体顺序一致。
+      for (const e of [...s.entries].reverse()) {
+        rows.push(this.entryRow(e, showDiff, restore));
+      }
+    }
+    list.replaceChildren(...rows);
+  }
+
+  /** 历史列表里的一行：时间 + 类型 + 大小 + 对比/恢复。 */
+  private entryRow(
+    e: VersionEntry,
+    showDiff: (e: VersionEntry) => Promise<void>,
+    restore: (e: VersionEntry) => Promise<void>,
+  ): HTMLLIElement {
+    const li = document.createElement('li');
+    li.className = 'ed-history-item';
+
+    const when = document.createElement('span');
+    when.className = 'ed-history-time';
+    when.textContent = new Date(e.time).toLocaleTimeString('zh-CN', { hour12: false });
+
+    const kind = document.createElement('span');
+    kind.className = `ed-history-kind is-${e.kind}`;
+    kind.textContent = e.kind === 'mark' ? '标记' : e.kind === 'anchor' ? '锚点' : '基线';
+
+    const size = document.createElement('span');
+    size.className = 'ed-history-size';
+    size.textContent = formatSize(e.size);
+
+    const diffBtn = document.createElement('button');
+    diffBtn.className = 'ed-btn';
+    diffBtn.textContent = '对比';
+    diffBtn.addEventListener('click', () => void showDiff(e));
+
+    const btn = document.createElement('button');
+    btn.className = 'ed-btn';
+    btn.textContent = '恢复';
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      await restore(e);
+      btn.disabled = false;
+    });
+
+    li.append(when, kind, size, diffBtn, btn);
+    return li;
+  }
+
+  /** 立刻把当前内容记一版（不受会话/节流限制）。 */
+  private async markVersion(): Promise<void> {
+    const path = this.doc?.path ?? this.previewPath;
+    if (!path) return;
+    try {
+      await this.hooks.onHistoryMark(path, this.doc ? this.currentText() : '');
+      await this.openHistory();
+    } catch (err) {
+      this.setState(`标记失败：${(err as Error).message}`);
+    }
+  }
+
+  private historyHint(text: string): HTMLLIElement {
+    const li = document.createElement('li');
+    li.className = 'ed-history-empty';
+    li.textContent = text;
+    return li;
   }
 
   private setConflict(on: boolean): void {

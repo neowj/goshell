@@ -764,6 +764,165 @@ input {
   will-change: transform;
 }
 
+/* YAML 缩进参考线：inset 阴影画线，不占布局宽度，
+   不会把文字推离 textarea 的光标位置。 */
+.ed-hl .ig {
+  box-shadow: inset 1px 0 0 rgba(140, 165, 220, 0.28);
+}
+
+/* 历史版本面板：浮在编辑器内容之上，不改变正文布局。 */
+.ed-history {
+  position: absolute;
+  top: 44px;
+  right: 12px;
+  z-index: 30;
+  width: 460px;
+  max-height: 70%;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: rgba(9, 15, 30, 0.98);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(150, 175, 255, 0.2);
+}
+
+.ed-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: #dfe7ff;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.ed-history-x {
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.ed-history-x:hover { color: #fff; }
+
+.ed-history-list {
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  overflow: auto;
+  max-height: 42%;
+}
+
+.ed-history-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 会话分组头："今天 14:30 的编辑" */
+.ed-history-session {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px 8px 4px;
+  font-size: 11.5px;
+  color: rgba(165, 185, 225, 0.8);
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.ed-history-session:first-child {
+  margin-top: 0;
+  border-top: 0;
+}
+
+.ed-history-kind {
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--dim);
+}
+
+.ed-history-kind.is-baseline {
+  color: #9bc2ff;
+  background: rgba(155, 194, 255, 0.12);
+}
+
+.ed-history-kind.is-mark {
+  color: #f7c873;
+  background: rgba(247, 200, 115, 0.12);
+}
+
+.ed-history-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: #c8d6f5;
+}
+
+.ed-history-item:hover { background: rgba(255, 255, 255, 0.05); }
+
+.ed-history-time { flex: 1; font-variant-numeric: tabular-nums; }
+.ed-history-size { color: var(--dim); font-size: 11px; }
+
+.ed-history-empty {
+  padding: 14px 10px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+/* 恢复前对比：历史版本 → 当前内容 */
+.ed-history-diff {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  max-height: 52%;
+}
+
+.ed-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px 6px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.ed-diff-body {
+  overflow: auto;
+  padding-bottom: 8px;
+  font-family: 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.ed-diff-line {
+  padding: 0 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.ed-diff-line.is-same {
+  color: rgba(185, 200, 232, 0.72);
+}
+
+.ed-diff-line.is-add {
+  color: #a6f0ac;
+  background: rgba(63, 185, 126, 0.14);
+}
+
+.ed-diff-line.is-del {
+  color: #f09595;
+  background: rgba(240, 107, 107, 0.14);
+}
+
 .ed-input {
   width: 100%;
   height: 100%;
@@ -1070,6 +1229,44 @@ input {
   min-height: 0;
 }
 
+/* PDF 编辑工具条 */
+.pv-pdf-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pv-pdf-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.pv-pdf-count {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.pv-pdf-page {
+  width: 62px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(3, 7, 16, 0.9);
+  box-shadow: inset 0 0 0 1px rgba(150, 175, 255, 0.22);
+  outline: none;
+  color: #eef4ff;
+  font-size: 12px;
+  text-align: center;
+}
+
 .pv-image {
   display: block;
   max-width: 100%;
@@ -1210,6 +1407,19 @@ input {
 .pv-table td.pv-more {
   color: var(--dim);
   font-style: italic;
+}
+
+/* Excel 可编辑单元格 */
+.pv-table [contenteditable='true'] {
+  cursor: text;
+}
+.pv-table [contenteditable='true']:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.pv-table [contenteditable='true']:focus {
+  outline: 2px solid rgba(97, 140, 255, 0.75);
+  outline-offset: -2px;
+  background: rgba(97, 140, 255, 0.12);
 }
 
 .pv-note {

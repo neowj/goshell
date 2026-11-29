@@ -54,11 +54,19 @@ type Service struct {
 	roots []string
 	// docs 记录每个路径当前的打开代次。保存时比对，防止旧内容覆盖新内容。
 	docs map[string]string
+	// hist 是版本历史库。为 nil 时（单测里常见）不记录历史，保存行为不变。
+	hist *History
 }
 
 func NewService() *Service {
 	return &Service{allowed: map[string]bool{}, docs: map[string]string{}}
 }
+
+// SetHistory 注入历史库。由上层在知道数据目录之后调用。
+func (s *Service) SetHistory(h *History) { s.hist = h }
+
+// History 返回历史库（可能为 nil）。
+func (s *Service) History() *History { return s.hist }
 
 // Allow 把一个路径标记为可信。
 //
@@ -117,6 +125,11 @@ func (s *Service) AddRoot(dir string) {
 func (s *Service) inRoot(path string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.inRootLocked(path)
+}
+
+// inRootLocked 是 inRoot 的无锁版本，供已经持有 s.mu 的调用方使用。
+func (s *Service) inRootLocked(path string) bool {
 	for _, r := range s.roots {
 		if path == r || strings.HasPrefix(path, r+string(filepath.Separator)) {
 			return true
@@ -259,6 +272,11 @@ func (s *Service) Read(path string) (*Doc, error) {
 		return nil, errors.New("这是二进制文件，内置编辑器只处理文本")
 	}
 
+	// 打开即视为一次编辑会话的开始：够久或内容变了才建新基线。
+	if s.hist != nil {
+		_ = s.hist.Begin(path, raw, false)
+	}
+
 	docID := newDocID()
 	s.mu.Lock()
 	s.allowed[path] = true
@@ -306,6 +324,13 @@ func (s *Service) Save(path, content, docID string, expectedModTime int64, force
 		}
 	}
 
+	// 覆盖之前把旧内容留一份到历史库。失败不阻断保存（见 History.Snapshot）。
+	if s.hist != nil {
+		if old, err := os.ReadFile(path); err == nil {
+			_ = s.hist.OnSave(path, old, false)
+		}
+	}
+
 	// 同目录临时文件 + rename：写入过程中崩溃也不会留下半个文件。
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".goshell-*")
 	if err != nil {
@@ -335,6 +360,112 @@ func (s *Service) Save(path, content, docID string, expectedModTime int64, force
 	}
 	// 有些文件系统把 mtime 截到秒，回读一次拿到真实值再返回。
 	return st.ModTime().UnixMilli(), st.Size(), nil
+}
+
+// SaveBytes 把二进制内容原子写回（Excel / PDF 编辑用）。
+//
+// 与 Save 走同一道授权与冲突检查；区别只在于内容是字节而不是文本，
+// 也不校验 NUL——xlsx/pdf 本来就是二进制。
+func (s *Service) SaveBytes(path string, data []byte, expectedModTime int64, force bool) (int64, int64, error) {
+	path = filepath.Clean(path)
+
+	s.mu.Lock()
+	allowed := s.allowed[path]
+	if !allowed {
+		allowed = s.inRootLocked(path)
+	}
+	s.mu.Unlock()
+	if !allowed {
+		return 0, 0, errors.New("该文件不在已授权的目录内，拒绝写入")
+	}
+
+	if !force {
+		if st, err := os.Stat(path); err == nil {
+			if st.ModTime().UnixMilli() != expectedModTime {
+				return 0, 0, ErrConflict
+			}
+		}
+	}
+
+	if s.hist != nil {
+		if old, err := os.ReadFile(path); err == nil {
+			// 二进制按会话粒度留档（6 小时），不是每次编辑都存整份。
+			_ = s.hist.OnSave(path, old, true)
+		}
+	}
+
+	if err := writeAtomicBytes(path, data); err != nil {
+		return 0, 0, err
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0, 0, nil
+	}
+	return st.ModTime().UnixMilli(), st.Size(), nil
+}
+
+// Restore 把某个历史版本写回文件。
+//
+// 恢复也算一次修改：先把当前内容快照掉，这样"恢复错了"还能再退回来。
+func (s *Service) Restore(path, id string, expectedModTime int64, force bool) ([]byte, error) {
+	path = filepath.Clean(path)
+
+	s.mu.Lock()
+	allowed := s.allowed[path]
+	if !allowed {
+		allowed = s.inRootLocked(path)
+	}
+	s.mu.Unlock()
+	if !allowed {
+		return nil, errors.New("该文件不在已授权的目录内，拒绝写入")
+	}
+	if s.hist == nil {
+		return nil, errors.New("历史记录不可用")
+	}
+
+	data, err := s.hist.Read(path, id)
+	if err != nil {
+		return nil, fmt.Errorf("读取历史版本失败：%w", err)
+	}
+	if !force {
+		if st, err := os.Stat(path); err == nil && st.ModTime().UnixMilli() != expectedModTime {
+			return nil, ErrConflict
+		}
+	}
+	if old, err := os.ReadFile(path); err == nil {
+		// 恢复也是明确的状态切换：立即记一版，保证"恢复错了"还能退回来。
+		binary := KindOf(path) != "text"
+		_ = s.hist.Mark(path, old, binary)
+	}
+	if err := writeAtomicBytes(path, data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// writeAtomicBytes 是同目录临时文件 + rename 的二进制版本。
+func writeAtomicBytes(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".goshell-*")
+	if err != nil {
+		return fmt.Errorf("写入失败：%w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("写入失败：%w", err)
+	}
+	if st, err := os.Stat(path); err == nil {
+		_ = tmp.Chmod(st.Mode().Perm())
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("写入失败：%w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("写入失败：%w", err)
+	}
+	return nil
 }
 
 // DetectLang 按扩展名判断高亮语言。判断不出来就用 plain。

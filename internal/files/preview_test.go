@@ -106,17 +106,17 @@ func TestXlsxPreview(t *testing.T) {
 		t.Fatalf("解析失败：%v", err)
 	}
 	for _, want := range []string{
-		`<section class="pv-sheet"><h3>库存</h3>`,
-		"<th>名称</th>",
-		"<td>磁盘</td>",
-		`<td class="pv-num">3</td>`,
+		`<section class="pv-sheet" data-sheet="xl/worksheets/sheet1.xml"><h3>库存</h3>`,
+		`<th data-ref="A1">名称</th>`,
+		`<td data-ref="A2">磁盘</td>`,
+		`<td data-ref="C2" class="pv-num">3</td>`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("缺少片段 %q\n得到：%s", want, html)
 		}
 	}
 	// 空列必须保留，否则数据会整体左移，看错列比看不清更糟。
-	if !strings.Contains(html, "<td></td><td class=\"pv-num\">3</td>") {
+	if !strings.Contains(html, `<td data-ref="B2"></td><td data-ref="C2" class="pv-num">3</td>`) {
 		t.Errorf("空单元格没有占位：%s", html)
 	}
 }

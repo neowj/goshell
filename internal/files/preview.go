@@ -48,6 +48,10 @@ type Preview struct {
 	HTML string `json:"html,omitempty"`
 	Note string `json:"note,omitempty"`
 	Size int64  `json:"size"`
+	// ModTime 是读取时的修改时间（毫秒），Excel/PDF 写回时用来发现外部修改。
+	ModTime int64 `json:"modTime"`
+	// Pages 是 PDF 的页数（其它类型为 0）。
+	Pages int `json:"pages,omitempty"`
 }
 
 // KindOf 判断一个文件该用哪种方式打开。text 表示走内置编辑器。
@@ -115,11 +119,12 @@ func (s *Service) Preview(path string) (*Preview, error) {
 	}
 
 	pv := &Preview{
-		Path: path,
-		Name: filepath.Base(path),
-		Dir:  filepath.Dir(path),
-		Kind: KindOf(path),
-		Size: st.Size(),
+		Path:    path,
+		Name:    filepath.Base(path),
+		Dir:     filepath.Dir(path),
+		Kind:    KindOf(path),
+		Size:    st.Size(),
+		ModTime: st.ModTime().UnixMilli(),
 	}
 
 	switch pv.Kind {
@@ -130,11 +135,21 @@ func (s *Service) Preview(path string) (*Preview, error) {
 		}
 		pv.MIME = mimeOf(path)
 		pv.Data = base64.StdEncoding.EncodeToString(raw)
+		if pv.Kind == "pdf" {
+			pv.Pages = PDFPageCount(path)
+			// 可编辑的二进制也建会话基线：整份存储贵，6 小时粒度。
+			if s.hist != nil {
+				_ = s.hist.Begin(path, raw, true)
+			}
+		}
 
 	case "docx", "xlsx", "pptx", "odf", "ofd", "rtf", "csv", "tsv", "zip":
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return nil, fmt.Errorf("读取失败：%w", err)
+		}
+		if pv.Kind == "xlsx" && s.hist != nil {
+			_ = s.hist.Begin(path, raw, true)
 		}
 		body, err := renderByKind(pv.Kind, raw, filepath.Base(path))
 		if err != nil {
@@ -889,7 +904,7 @@ func xlsxHTML(raw []byte) (string, error) {
 			continue
 		}
 
-		out.WriteString(`<section class="pv-sheet"><h3>` + html.EscapeString(sh.Name) + `</h3>`)
+		out.WriteString(`<section class="pv-sheet" data-sheet="` + html.EscapeString(path) + `"><h3>` + html.EscapeString(sh.Name) + `</h3>`)
 		out.WriteString(`<div class="pv-grid"><table class="pv-table">`)
 
 		// 先把整页摊成网格：Excel 会省略空单元格，也会用 r 属性跳行跳列，
@@ -997,14 +1012,15 @@ func xlsxHTML(raw []byte) (string, error) {
 			out.WriteString("<tr>")
 			for c := minCol; c <= maxCol; c++ {
 				g := grid[[2]int{r, c}]
+				ref := colName(c) + strconv.Itoa(r+1)
 				if g == nil {
-					out.WriteString("<td></td>")
+					out.WriteString(`<td data-ref="` + ref + `"></td>`)
 					continue
 				}
 				if g.skip {
 					continue
 				}
-				attrs := ""
+				attrs := ` data-ref="` + ref + `"`
 				if g.span > 1 {
 					attrs += fmt.Sprintf(` colspan="%d"`, g.span)
 				}
@@ -1067,6 +1083,16 @@ func refRowCol(ref string) (int, int) {
 		return -1, -1
 	}
 	return row - 1, col - 1
+}
+
+// colName 把 0 起的列号换成 A1 里的列名（0 → A，26 → AA）。
+func colName(col int) string {
+	name := ""
+	for col >= 0 {
+		name = string(rune('A'+col%26)) + name
+		col = col/26 - 1
+	}
+	return name
 }
 
 // colIndex 把 A1 / BC12 里的列名换成 0 起的列号。

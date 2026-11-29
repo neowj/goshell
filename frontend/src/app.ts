@@ -1,7 +1,7 @@
 import { Window } from '@wailsio/runtime';
 import { Rpc, type ConnState } from './rpc';
 import { TermView } from './term';
-import { EditorPane, type Doc, type Preview } from './editor';
+import { EditorPane, type Doc, type Preview, type VersionSession } from './editor';
 
 /**
  * file.open / file.pick 的统一返回。
@@ -481,6 +481,46 @@ export class App {
         void this.rpc.call('file.external', { path }).catch((err) => {
           this.notify(`打开失败：${(err as Error).message}`);
         });
+      },
+      onHistory: async (path) => {
+        const res = (await this.rpc.call('file.history', { path })) as {
+          sessions: VersionSession[];
+          binary: boolean;
+        };
+        return { sessions: res.sessions ?? [], binary: !!res.binary };
+      },
+      onHistoryMark: async (path, content) => {
+        await this.rpc.call('file.history.mark', { path, content });
+      },
+      onHistoryRead: async (path, id) => {
+        return (await this.rpc.call('file.history.read', { path, id })) as {
+          binary: boolean;
+          content?: string;
+          size: number;
+        };
+      },
+      onRestore: async (path, id, modTime) => {
+        return (await this.rpc.call(
+          'file.restore',
+          { path, id, modTime, force: false },
+          30000,
+        )) as { kind: string; doc?: Doc; preview?: Preview };
+      },
+      onXlsxSave: async (path, edits, modTime) => {
+        const res = (await this.rpc.call(
+          'file.xlsx.save',
+          { path, edits, modTime, force: false },
+          30000,
+        )) as { modTime: number; size: number };
+        return { modTime: Number(res.modTime), size: Number(res.size) };
+      },
+      onPdfEdit: async (path, action, page, modTime) => {
+        await this.rpc.call('file.pdf.edit', { path, action, page, modTime }, 120000);
+        return (await this.rpc.call('file.open', { path }, 60000)) as {
+          kind: string;
+          doc?: Doc;
+          preview?: Preview;
+        };
       },
       onClose: () => {
         document.getElementById('stage')?.classList.remove('is-split');

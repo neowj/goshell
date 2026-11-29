@@ -125,6 +125,8 @@ func New(st *store.Store, hostKeys *sshx.HostKeyStore, version string) *Server {
 	}
 	// 心跳判定链路已断时，给连在这台机器上的标签写一句能看懂的原因。
 	srv.sshPool.SetHealthHook(srv.emitPoolHealth)
+	// 版本历史落在数据目录下，覆盖所有可编辑文件（文本 / Markdown / Excel / PDF）。
+	srv.files.SetHistory(files.NewHistory(filepath.Join(st.Paths().Root, "history")))
 	srv.initSFTP()
 	return srv
 }
@@ -401,6 +403,18 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 		return s.rpcFileOpen(params)
 	case "file.external":
 		return s.rpcFileExternal(params)
+	case "file.history":
+		return s.rpcFileHistory(params)
+	case "file.history.read":
+		return s.rpcFileHistoryRead(params)
+	case "file.history.mark":
+		return s.rpcFileHistoryMark(params)
+	case "file.restore":
+		return s.rpcFileRestore(params)
+	case "file.xlsx.save":
+		return s.rpcFileXlsxSave(params)
+	case "file.pdf.edit":
+		return s.rpcFilePdfEdit(params)
 	case "dir.pick":
 		return s.rpcDirPick(params)
 	case "dir.list":

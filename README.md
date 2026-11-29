@@ -16,7 +16,7 @@ Go 单进程 + Wails v3，前端资源编译进二进制。不依赖 Node 运行
 
 左侧竖排图标栏是功能入口：打开目录、SSH 会话、身份验证器、SFTP 文件传输，底部是设置。终端区支持多标签和各种分屏布局，标题栏常驻 `k8s` / `aws` 上下文胶囊，右上角是命令片段、批量执行、新建终端和布局切换。
 
-![SSH 会话连接面板：认证方式、密钥选择与已保存主机](docs/screenshots/02-ssh-connect.png)
+![SSH 会话连接面板：认证方式、密钥选择、「记住密码」与已保存主机](docs/screenshots/02-ssh-connect.png)
 
 ## 功能
 
@@ -24,6 +24,7 @@ Go 单进程 + Wails v3，前端资源编译进二进制。不依赖 Node 运行
 
 - **本地 shell 与 SSH 会话**：多标签、多布局（双列 / 三列 / 底部双列 / 双行 / 三行 / 四宫格 / 右侧双行）。输出超过每秒 5 次走背压队列，输入不阻塞读循环。
 - **连接认证**：自动模式依次尝试 ssh-agent 与 `~/.ssh` 默认私钥；也支持手动密码、指定私钥。扫描到的私钥不落盘，只在连接时读一次。
+- **记住密码（可选）**：连接面板、保存档案时都能勾「记住密码」。勾选后，仅在认证成功时把密码写入加密库；下次从档案点连接或重连会自动补密码，不必重输。取消勾选会删除已存的那一份。密码按 `user@host:port` 索引（端口 22/0、主机名大小写归一），SSH 终端与 SFTP 共用同一份凭据，避免「终端能连、SFTP 还要重输」。前端从不读取明文密码，档案列表只回 `hasPassword` 布尔值。
 - **会话分组与克隆**：按 `user@host:port` 复用连接池，克隆无需重新认证、不额外占连接。
 - **断线与重连**：通道级心跳探活，半开连接最迟 25 秒内发现；异常断开按 1/2/4/8/15 秒退避自动重连，主动 `exit` 不触发重连。
 - **批量执行**：`Ctrl+Shift+M` 广播到多个在线会话，哨兵匹配真实输出与真实退出码，结果按主机分块聚合。
@@ -31,8 +32,9 @@ Go 单进程 + Wails v3，前端资源编译进二进制。不依赖 Node 运行
 
 ### SFTP 文件传输
 
-- **两种接入方式**：跟随已有 SSH 会话（复用连接，免重认证）；面板内独立登录（凭据只存内存）。
+- **两种接入方式**：跟随已有 SSH 会话（复用连接，免重认证）；面板内独立登录。独立登录同样支持「记住密码」——勾了进加密库，不勾只在本次连接的内存里。
 - **登录后自动列出远端主目录**，目录记忆绑定到具体主机，切换会话自动跟随。
+- **记住上次登录的主机**：独立登录的主机信息（不含密码）写入数据目录的 `sftp-last.json`，下次打开面板自动预填，点一下「连接」即可；密码由后端加密库补齐。主机信息不存浏览器 localStorage，清 WebView 缓存也不会丢。
 - **分段并发**：默认 8 MB 分块、每任务 4 个 worker（最大 8），每个 worker 独立开 SFTP 通道；支持 4/8/16/32 MB 分块。
 - **断点续传**：逐分块位图持久化到 `transfers.json`，暂停 / 取消 / 重启后进度不丢。
 - **完整性校验**：完成后比对大小与两侧 SHA-256；优先让远端执行 `sha256sum` 计算（只回传摘要），不支持时回退 SFTP 回读。
@@ -84,8 +86,8 @@ Go 单进程 + Wails v3，前端资源编译进二进制。不依赖 Node 运行
 | SSH | `golang.org/x/crypto/ssh` | 连接、认证、会话复用、连接池、心跳 |
 | 文件传输 | `github.com/pkg/sftp` | SFTP 目录浏览、上传、下载 |
 | 编码 | `golang.org/x/text` | 旧版 Word 的 GBK / Big5 解码 |
-| 持久化 | 标准库 `encoding/json` | 设置、会话档案、传输账本、密钥、片段 |
-| 加密 | 标准库 `crypto/aes` + `crypto/cipher` | AES-256-GCM 加密落盘（验证码、命令片段） |
+| 持久化 | 标准库 `encoding/json` | 设置、会话档案、传输账本、上次登录主机 |
+| 加密 | 标准库 `crypto/aes` + `crypto/cipher` | AES-256-GCM 加密落盘（密码库、验证码、命令片段）；主密钥优先存系统钥匙串，回退到 0600 文件 |
 | 更新检查 | 标准库 `net/http` | GitHub Releases API |
 | WebView | WKWebView（macOS）/ WebView2（Windows） | 系统自带，不随包分发 |
 
@@ -102,6 +104,7 @@ internal/
   store/                JSON 持久化
   otp/                  TOTP 验证码
   snippets/             命令片段库
+  creds/                SSH / SFTP 密码库（按 user@host:port 加密存储）
   secret/               加密存储、系统钥匙串
   updater/              软件更新检查
   clictx/               Kubernetes / AWS 上下文读取与切换
@@ -130,4 +133,6 @@ xattr -d com.apple.quarantine "/Applications/goshell.app"
 
 ## 数据目录
 
-macOS `~/Library/Application Support/GoShell`，Windows `%APPDATA%\GoShell`。密码只在本次连接的内存里保存，不落盘、不进日志。
+macOS `~/Library/Application Support/GoShell`，Windows `%APPDATA%\GoShell`。
+
+**关于密码**：默认不保存——未勾选「记住密码」时，密码只在本次连接的内存里，不落盘、不进日志。勾选后才写入数据目录的 `credentials.json`，内容为 AES-256-GCM 密文、文件权限 0600，主密钥优先放系统钥匙串（Windows 无钥匙串时回退到 0600 文件）。删除档案会一并清掉对应密码；想单独清除某台主机的密码，在保存档案时取消勾选即可。明文密码从不离开 Go 进程，界面只读「有没有密码」的布尔标记。
